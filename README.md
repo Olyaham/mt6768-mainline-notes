@@ -169,8 +169,47 @@ This is why the project also maintains
 mainline properly. The `-minimal-dtbo` device trees in the kernel tree exist for the
 same reason.
 
-**Next step: build U-Boot and chainload it, rather than feeding a mainline DTB to LK
-directly.**
+### U-Boot is not buildable yet either
+
+`mt6768-mainline/u-boot` (single squashed commit, 2026-05-30) has the Kconfig entry,
+the mach code and a device tree, but **not the board support needed to configure it**:
+
+```
+arch/arm/mach-mediatek/Kconfig      TARGET_MT6768, XIAOMI_MERLIN     present
+arch/arm/mach-mediatek/mt6768/      init.c, Makefile                 present
+arch/arm/dts/mt6768-generic.dts     framebuffer, uart0               present
+include/configs/mt6768.h            102 bytes                        present
+configs/merlin.config               2-line fragment                  present
+
+board/mediatek/mt6768/              MISSING   (Kconfig sets SYS_BOARD="mt6768")
+configs/mt6768_defconfig            MISSING
+```
+
+```
+$ make ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- mt6768_defconfig
+compilation terminated.
+make: *** [Makefile:648: mt6768_defconfig] Error 2
+```
+
+The tree also only targets **merlin** (Redmi Note 9); there is no `XIAOMI_LANCELOT`
+symbol. Its generic DTS hardcodes merlin's framebuffer at `0x7d9b0000`, whereas
+lancelot's is at `0x7dcb0000` (both 1088×2340×4, stride 1088×4 — same layout, different
+base).
+
+**So the mainline path currently needs actual porting work**, not just a build:
+create `board/mediatek/mt6768/`, write a defconfig, add a `XIAOMI_LANCELOT` Kconfig
+symbol and DTS branch, then debug the chainload. That is development, not packaging.
+
+### Summary of what was proven here
+
+| Step | Result |
+|---|---|
+| Linux 6.18 builds for MT6768 | yes, `Image.gz` 12.8 MB |
+| lancelot DTBs build | yes, 4 variants, ~43 KB each |
+| LK boots a mainline DTB | **no** — `lk_crash` |
+| U-Boot as second stage | **cannot build** — board support missing |
+
+The downstream 4.14 kernel remains the only thing that actually boots this device.
 
 ---
 
