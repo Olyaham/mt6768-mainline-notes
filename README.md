@@ -307,3 +307,67 @@ reference/    DTS from the abandoned mtk-mainline MT6768 fork
 `reference/` files are GPL-2.0 OR MIT, copyright their original authors.
 `downstream/` configs derive from `LineageOS/android_kernel_xiaomi_mt6768` (GPL-2.0).
 Notes: MIT.
+
+---
+
+## U-Boot on lancelot: a console when there is no UART
+
+The blocker on this phone is not the port itself — it builds — but that a U-Boot
+which dies before video is up leaves **nothing** behind. There is no reachable
+UART without opening the case.
+
+`uboot-patches/serial_memlog.c` is a `UCLASS_SERIAL` driver that writes every
+console byte into RAM, plus `DEBUG_UART` hooks so even pre-driver-model output is
+captured. `stdout-path` points at it.
+
+**Picking the address is the whole trick.** The obvious candidate is the tail of
+the framebuffer reservation, which looks unused:
+
+```
+mblock-11-framebuffer   0x7dcb0000   size 0x2250000   (36 MiB)
+/dev/fb0 maps           1088*7104*4                   (30.9 MiB)
+```
+
+It is not unused. Reading `0x7fcb0000` on a running system returns `0xf800f800` —
+pixel data. **lk paints its boot logo across it**, so it would wipe the log on the
+reset that follows a hang, which is exactly when you need it.
+
+Use the ramoops console zone instead. Verified in situ by scanning `/dev/mem` for
+the signature:
+
+```
+0x4d05f000   sig="DBGC"   start=0x36efe   data="[    0.00000..."
+```
+
+Writing Linux's own `persistent_ram_buffer` layout there (`sig`, `start`, `size`,
+text — `start` and `size` must match) means the U-Boot log simply **appears in
+`/sys/fs/pstore/console-ramoops`** on the next boot, with no tooling at all.
+
+Note `/dev/mem` cannot read that region even with `CONFIG_DEVMEM=y` and
+`STRICT_DEVMEM` off — reserved memory is not in `iomem`, so `devmem_is_allowed()`
+rejects it with `EFAULT`. pstore is the path that works.
+
+### Packing the image
+
+`scripts/pack-uboot-boot.py` does **not** compute load addresses. It takes the
+header of a boot image already known to boot on the device and swaps only the
+kernel payload, so every offset stays identical. Two things silently kill lk:
+`ramdisk_size = 0`, and a missing AVB footer.
+
+```
+kernel 552504 B @ 0x40080000   ARM64 magic at offset 56: "ARM\x64"
+ramdisk 9160252 B (kept)
+AVBf footer present
+```
+
+### Why this is not flashed yet
+
+Flashing U-Boot to `recovery` and setting the BCB to `boot-recovery` is not
+self-recovering: **the BCB is not cleared by lk** (measured — it survives a
+reboot), so a hang means watchdog reset, lk reads the same BCB, and U-Boot runs
+again. Forever. And on this device `recovery` is also where postmarketOS lives,
+so that path takes SSH access with it.
+
+For U-Boot to restore the safe path itself it would have to write the BCB the
+moment it starts, which needs MMC up — so there is always a window where a hang
+is unrecoverable without holding the volume keys.
