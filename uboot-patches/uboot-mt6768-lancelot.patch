@@ -1,0 +1,162 @@
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+index 3db5474a..e05a0b40 100644
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -104,6 +104,7 @@ config LINUX_KERNEL_IMAGE_HEADER
+ config LNX_KRNL_IMG_TEXT_OFFSET_BASE
+ 	depends on LINUX_KERNEL_IMAGE_HEADER
+ 	hex
++	default 0x40000000 if TARGET_MT6768
+ 	help
+ 	  The value subtracted from CONFIG_TEXT_BASE to calculate the
+ 	  TEXT_OFFSET value written to the Linux kernel image header.
+diff --git a/arch/arm/dts/mt6768-generic.dts b/arch/arm/dts/mt6768-generic.dts
+index 4a167e71..d7d1d717 100644
+--- a/arch/arm/dts/mt6768-generic.dts
++++ b/arch/arm/dts/mt6768-generic.dts
+@@ -19,6 +19,20 @@
+         format = "a8r8g8b8";
+         status = "okay";
+     };
++#elif defined(CONFIG_XIAOMI_LANCELOT)
++    model = "Xiaomi Redmi 9";
++    compatible = "xiaomi,lancelot";
++
++    framebuffer {
++        compatible = "simple-framebuffer";
++        reg = <0 0x7dcb0000 0 (1088 * 2340 * 4)>;
++        rot = <0>;
++        width = <1080>;
++        height = <2340>;
++        stride = <(1088 * 4)>;
++        format = "a8r8g8b8";
++        status = "okay";
++    };
+ #else
+     model = "MediaTek MT6768-based device";
+     compatible = "generic,mt6768";
+diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
+index 23d0f540..796267f0 100644
+--- a/arch/arm/mach-mediatek/Kconfig
++++ b/arch/arm/mach-mediatek/Kconfig
+@@ -6,6 +6,10 @@ choice
+ config XIAOMI_MERLIN
+ 	bool "Xiaomi Redmi Note 9"
+ 	depends on TARGET_MT6768
++
++config XIAOMI_LANCELOT
++	bool "Xiaomi Redmi 9"
++	depends on TARGET_MT6768
+ endchoice
+ 
+ config SYS_SOC
+@@ -23,6 +27,7 @@ config TARGET_MT6768
+ 	select CPU
+ 	select REGMAP
+ 	select SYSCON
++	select LINUX_KERNEL_IMAGE_HEADER
+ 	help
+ 	  The MediaTek MT6768 (Helio P65) is a mid-range ARMv8.2-A (64-bit) SoC
+ 	  released in 2019. It has 2x Cortex-A75 @ 2.0 GHz & 6x Cortex-A55 @ 1.7 GHz.
+diff --git a/board/mediatek/mt6768/MAINTAINERS b/board/mediatek/mt6768/MAINTAINERS
+new file mode 100644
+index 00000000..eb42e8b8
+--- /dev/null
++++ b/board/mediatek/mt6768/MAINTAINERS
+@@ -0,0 +1,5 @@
++MT6768
++M:	mt6768-mainline
++S:	Maintained
++F:	board/mediatek/mt6768
++F:	configs/mt6768_defconfig
+diff --git a/board/mediatek/mt6768/Makefile b/board/mediatek/mt6768/Makefile
+new file mode 100644
+index 00000000..323e7fbe
+--- /dev/null
++++ b/board/mediatek/mt6768/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier:	GPL-2.0
++
++obj-y += mt6768.o
+diff --git a/board/mediatek/mt6768/mt6768.c b/board/mediatek/mt6768/mt6768.c
+new file mode 100644
+index 00000000..9e9b14c1
+--- /dev/null
++++ b/board/mediatek/mt6768/mt6768.c
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Board support for MediaTek MT6768-based devices.
++ *
++ * board_init() and friends live in arch/arm/mach-mediatek/mt6768/init.c;
++ * this translation unit exists so the board directory has an object to link.
++ */
++
++#include <linux/compiler.h>
++
++int __weak mt6768_board_late_init(void)
++{
++	return 0;
++}
+diff --git a/configs/mt6768_defconfig b/configs/mt6768_defconfig
+new file mode 100644
+index 00000000..43ab8399
+--- /dev/null
++++ b/configs/mt6768_defconfig
+@@ -0,0 +1,56 @@
++CONFIG_ARM=y
++CONFIG_COUNTER_FREQUENCY=13000000
++CONFIG_POSITION_INDEPENDENT=y
++CONFIG_ARCH_MEDIATEK=y
++CONFIG_TEXT_BASE=0x40080000
++CONFIG_SYS_MALLOC_F_LEN=0x4000
++CONFIG_NR_DRAM_BANKS=1
++CONFIG_ENV_SIZE=0x1000
++CONFIG_DEFAULT_DEVICE_TREE="mt6768-generic"
++CONFIG_TARGET_MT6768=y
++CONFIG_XIAOMI_LANCELOT=y
++CONFIG_SYS_LOAD_ADDR=0x48000000
++CONFIG_DEBUG_UART_BASE=0x11002000
++CONFIG_DEBUG_UART_CLOCK=26000000
++CONFIG_DEBUG_UART=y
++CONFIG_DEBUG_UART_ANNOUNCE=y
++CONFIG_BAUDRATE=921600
++CONFIG_DM_SERIAL=y
++CONFIG_MTK_SERIAL=y
++CONFIG_DM_GPIO=y
++CONFIG_CLK=y
++CONFIG_CLK_CCF=y
++CONFIG_DEVRES=y
++CONFIG_OF_LIBFDT_OVERLAY=y
++CONFIG_FIT=y
++CONFIG_HUSH_PARSER=y
++CONFIG_SYS_CBSIZE=256
++CONFIG_SYS_PBSIZE=276
++# CONFIG_PSCI_RESET is not set
++# CONFIG_EFI_LOADER is not set
++# CONFIG_DISPLAY_BOARDINFO is not set
++# CONFIG_ARCH_FIXUP_FDT_MEMORY is not set
++CONFIG_CMD_MMC=y
++CONFIG_CMD_PART=y
++CONFIG_CMD_GPT=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_FAT=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_CMD_BOOTI=y
++CONFIG_MMC_MTK=y
++CONFIG_PHY=y
++CONFIG_PHY_MTK_TPHY=y
++CONFIG_USB=y
++CONFIG_DM_USB_GADGET=y
++CONFIG_USB_MTU3=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_GADGET_VENDOR_NUM=0x0e8d
++CONFIG_USB_GADGET_PRODUCT_NUM=0x201c
++CONFIG_USB_ETHER=y
++CONFIG_WDT=y
++CONFIG_WDT_MTK=y
++# CONFIG_POWER is not set
++# CONFIG_INPUT is not set
++# CONFIG_RANDOM_UUID is not set
++CONFIG_LINUX_KERNEL_IMAGE_HEADER=y
++CONFIG_LNX_KRNL_IMG_TEXT_OFFSET_BASE=0x40000000

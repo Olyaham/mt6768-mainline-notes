@@ -196,9 +196,50 @@ symbol. Its generic DTS hardcodes merlin's framebuffer at `0x7d9b0000`, whereas
 lancelot's is at `0x7dcb0000` (both 1088×2340×4, stride 1088×4 — same layout, different
 base).
 
-**So the mainline path currently needs actual porting work**, not just a build:
-create `board/mediatek/mt6768/`, write a defconfig, add a `XIAOMI_LANCELOT` Kconfig
-symbol and DTS branch, then debug the chainload. That is development, not packaging.
+### Filling those gaps — [`uboot-patches/`](uboot-patches/)
+
+The missing pieces were written and U-Boot now **builds**. Four real defects in the
+port had to be fixed along the way:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `undefined reference to clk_register` | `drivers/clk/mediatek-ccf` needs the common clock framework | `CONFIG_CLK_CCF=y` |
+| `multiple definition of 'board_init'` | `mach-mediatek/mt6768/init.c` already defines it | board file must not |
+| no ARM64 image magic in `u-boot.bin` | `LINUX_KERNEL_IMAGE_HEADER` is a promptless bool | `select` it from `TARGET_MT6768` |
+| `u-boot.lds: undefined symbol CONFIG_LNX_KRNL_IMG_TEXT_OFFSET_BASE` | promptless `hex` with no default is dropped by kconfig | add `default 0x40000000 if TARGET_MT6768` |
+
+Result:
+
+```
+$ od -A d -t x1 -j 56 -N 4 u-boot.bin
+0000056 41 52 4d 64          <- "ARM64", valid Linux image header
+u-boot.bin  525888 bytes,  text_offset 0x80000,  image_size 971312
+```
+
+Added: `board/mediatek/mt6768/`, `configs/mt6768_defconfig`, a `XIAOMI_LANCELOT`
+Kconfig symbol and a matching DTS branch with lancelot's framebuffer at `0x7dcb0000`.
+
+### Still blocked at the LK handoff
+
+Packing that U-Boot as the kernel of an Android boot image — with a valid ARM64 header,
+lancelot's load offsets, an AVB footer, and the **downstream** 109 KB DTB that LK
+expects — still yields `lk_crash`. So LK rejects it for a reason beyond the DTB and
+beyond the image header; size (525 KB versus a multi-megabyte kernel) is one
+untested suspect.
+
+Test matrix so far, all flashed to `recovery` and booted via `adb reboot recovery`:
+
+| Payload | DTB | Image header | Result |
+|---|---|---|---|
+| Linux 6.1-rc5 (GitLab fork) | hand-written 15 KB | ARM64 | `lk_crash` |
+| Linux 6.18 (GitHub) | upstream 43 KB | ARM64 | `lk_crash` |
+| U-Boot | upstream 43 KB | none | `lk_crash` |
+| U-Boot | downstream 109 KB | none | `lk_crash` |
+| U-Boot | downstream 109 KB | ARM64 | `lk_crash` |
+| LineageOS boot.img (control) | its own | ARM64 | **boots** |
+
+The control row matters: the only image this bootloader accepts is the one it shipped
+with.
 
 ### Summary of what was proven here
 
