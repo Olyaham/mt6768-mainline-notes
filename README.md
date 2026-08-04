@@ -238,8 +238,49 @@ Test matrix so far, all flashed to `recovery` and booted via `adb reboot recover
 | U-Boot | downstream 109 KB | ARM64 | `lk_crash` |
 | LineageOS boot.img (control) | its own | ARM64 | **boots** |
 
-The control row matters: the only image this bootloader accepts is the one it shipped
-with.
+### The actual cause: LK rejects images with an empty ramdisk
+
+Adding a non-empty ramdisk changed `lk_crash` into `Watchdog` — i.e. **LK accepted the
+image and handed off**. Everything blamed earlier was innocent.
+
+| Change | Result |
+|---|---|
+| mainline DTB -> downstream DTB | `lk_crash` |
+| add ARM64 image header | `lk_crash` |
+| gzip the payload | `lk_crash` |
+| **non-empty ramdisk** | **`Watchdog`** — LK hands off |
+
+MediaTek LK cannot cope with `ramdisk_size = 0` in the boot image header, and it fails
+silently as a bootloader crash. Any second-stage payload — U-Boot, lk2nd, anything —
+must ship a dummy ramdisk even if it never uses one.
+
+Corrected test matrix:
+
+| Payload | DTB | Header | Ramdisk | Result |
+|---|---|---|---|---|
+| Linux 6.1-rc5 | 15 KB hand-written | ARM64 | 939 KB | `lk_crash` |
+| Linux 6.18 | upstream 43 KB | ARM64 | 939 KB | `lk_crash` |
+| U-Boot | upstream 43 KB | none | empty | `lk_crash` |
+| U-Boot | downstream 109 KB | none | empty | `lk_crash` |
+| U-Boot | downstream 109 KB | ARM64 | empty | `lk_crash` |
+| U-Boot gzipped | downstream 109 KB | ARM64 | empty | `lk_crash` |
+| **U-Boot gzipped** | downstream 109 KB | ARM64 | **939 KB** | **`Watchdog`** |
+| LineageOS boot.img (control) | its own | ARM64 | 1.6 MB | boots |
+
+(The two Linux rows above did carry a ramdisk yet still failed — so the kernel images
+have a separate problem from the ramdisk one; not yet isolated.)
+
+### Where it stands now
+
+U-Boot is loaded and executed by LK, then dies before initialising its console.
+`CONFIG_VIDEO_SIMPLE` plus a `stdout-path` pointing at the framebuffer node were added
+so U-Boot would print to the panel; the screen still shows only LK's Redmi splash, so
+the crash happens earlier than console setup.
+
+**Debugging past this point needs UART.** The MT6768 `uart0` is at `0x11002000`, but the
+pads are not exposed on this handset without disassembly. Without serial there is no way
+to see U-Boot's early output, and ramoops is a Linux facility that U-Boot does not write
+to.
 
 ### Summary of what was proven here
 
