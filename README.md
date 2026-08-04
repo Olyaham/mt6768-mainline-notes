@@ -23,24 +23,26 @@ mt8167  mt8173  mt8183  mt8186  mt8188  mt8192  mt8195  mt8365  mt8370  mt8516
 in that directory are PMICs, not SoCs — `mt6358` *is* the PMIC on this device and is
 supported.)
 
-The only MT6768 effort is an out-of-tree fork:
+There are **two** out-of-tree efforts, and picking the wrong one wastes a lot of time:
 
-| | |
-|---|---|
-| Repo | https://gitlab.com/mtk-mainline/mt6768/linux |
-| Last activity | **2023-01-02** |
-| Branches | 4 (`mt6768/dev`, `mt6768/outgoing`, `legacy/6.1-rc3`, `wip/emmc`) |
-| Device DTS | one — Volla Phone 22 (MT6769Z) |
-| U-Boot | https://github.com/mt6768-mainline |
+| | GitLab (dead) | GitHub (**active**) |
+|---|---|---|
+| Repo | gitlab.com/mtk-mainline/mt6768/linux | github.com/mt6768-mainline/linux |
+| Kernel | 6.1-rc5 | **6.18** |
+| Last activity | 2023-01-02 | **2026-02-11** (u-boot: 2026-05-30) |
+| Device DTS | Volla Phone 22 only | **includes Redmi 9 (lancelot)** |
+| MMC / display | absent | **present** |
 
-Abandoned for over three years.
+The GitLab tree is abandoned and its Volla touchscreen driver does not even compile
+(`omnivision_tcm_core.c: 'WAKEUP_GESTURE' undeclared`). **Use the GitHub org.**
 
 ---
 
 ## Gap analysis
 
-What [`reference/mt6768.dtsi`](reference/mt6768.dtsi) (552 lines, from that fork)
-actually describes:
+### The dead GitLab fork (for contrast)
+
+What [`reference/mt6768.dtsi`](reference/mt6768.dtsi) (552 lines) describes:
 
 **Present**
 
@@ -63,7 +65,29 @@ actually describes:
 | WiFi / BT / modem | no connectivity |
 | Touch, charger, fuel gauge | no input, no power management |
 
-The `wip/emmc` branch name suggests MMC was being worked on when the project stopped.
+The `wip/emmc` branch name suggests MMC was being worked on when that project stopped.
+
+### The active GitHub tree — much further along
+
+`mt6768-mainline/linux` branch `6.18` already carries lancelot device trees:
+
+```
+mt6769t.dtsi                              matches this SoC exactly
+mt6769t-xiaomi-common.dtsi
+mt6769t-xiaomi-lancelot-tianma.dtsi       Tianma NT36672A panel
+mt6769t-xiaomi-lancelot-tianma-ktd.dts    + Kinetic KTD3137 backlight
+mt6769t-xiaomi-lancelot-tianma-ti.dts     + TI backlight
+mt6769t-xiaomi-lancelot-huaxing-ktd.dts   Huaxing panel variant
+mt6769t-xiaomi-lancelot-minimal-dtbo.dts
+mt6769z-xiaomi-merlin.dts                 Redmi Note 9
+```
+
+Its `mt6768.dtsi` has **`mmc0`/`mmc1`**, a full display pipeline (`dsi0`, `mipi_tx0`,
+`mmsys`, `ovl0`, `ovl_2l0`, `rdma0`, `wdma0`, `ccorr0`, `color0`, `dither0`, `gamma0`,
+`aal0`), `gpu`/`mfg`, five thermal zones, `iommu`/`larb0-4`/`smi_common`, `scpsys`,
+`dvfsrc`, `spm`, `pwm0/1`, `auxadc`, `efuse`, `imgsys`, `vdecsys`, `vencsys`.
+
+That is a real port, not a UART-only bring-up.
 
 `reference/mt6769z.dtsi` is a 13-line stub:
 
@@ -115,19 +139,38 @@ driver has to handle that, or at minimum hardcode the variant present.
 
 ---
 
-## Realistic assessment
+## Build result and the remaining blocker
 
-Reviving this means: rebasing a three-year-old abandoned tree onto a current kernel,
-writing the MMC driver (or finishing `wip/emmc`), then bringing up display, PMIC
-regulators and the rest for a board variant that no existing DTS targets.
+Linux 6.18 from the GitHub tree builds cleanly for this device:
 
-That is a multi-month driver-development project, and the realistic near-term
-outcome is "boots, has UART, maybe a framebuffer" — which is roughly what the
-downstream 4.14 kernel already does, except downstream also has working display,
-touch, SD, charging and USB.
+```
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- mt6768_defconfig
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j16 Image.gz dtbs
+-> arch/arm64/boot/Image.gz                                    12.8 MB
+-> .../mt6769t-xiaomi-lancelot-tianma-ktd.dtb                  43470 B
+```
 
-Mainline is worth pursuing as a learning project. It is not a shortcut to a usable
-device.
+Packing that into an Android boot image with lancelot's offsets and an AVB footer,
+then flashing to `recovery`, gives:
+
+```
+ro.boot.bootreason = lk_crash
+```
+
+**MediaTek's LK bootloader cannot consume a mainline DTB.** LK does not merely load
+the device tree — it *patches* it, injecting memory layout, serial number, `LCM_name`,
+`lcd_bias_ic`, `tp_lockdown_info` and more (all visible in the downstream
+`/proc/cmdline`). A mainline DTB has none of the nodes it expects, and LK crashes
+before handing off. The downstream DTB is 109 KB; the mainline one is 43 KB.
+
+This is why the project also maintains
+[**mt6768-mainline/u-boot**](https://github.com/mt6768-mainline/u-boot)
+(updated 2026-05-30) — a second-stage bootloader that LK *can* load, which then boots
+mainline properly. The `-minimal-dtbo` device trees in the kernel tree exist for the
+same reason.
+
+**Next step: build U-Boot and chainload it, rather than feeding a mainline DTB to LK
+directly.**
 
 ---
 

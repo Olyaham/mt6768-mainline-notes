@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Device Tree Source for Xiaomi Redmi 9 (lancelot)
+ *
+ * SoC reports itself as MT6769T (Helio G80).
+ * Modelled on mt6769z-volla-mimameid.dts by Jami Kettunen.
+ *
+ * Values taken from the running downstream 4.14 kernel on the device:
+ *   framebuffer  /proc/device-tree/reserved-memory/mblock-11-framebuffer/reg
+ *                -> 0x7dcb0000, size 0x2250000
+ *   stride       /sys/class/graphics/fb0/stride -> 4352 == (1080 + 8) * 4
+ *   bpp          /sys/class/graphics/fb0/bits_per_pixel -> 32
+ *   RAM          MemTotal 2819876 kB (3 GB device)
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include "mt6768.dtsi"
+#include "mt6358.dtsi"
+
+/ {
+	/* NOTE: stock lk overwrites /model with the SoC name; harmless. */
+	model = "Xiaomi Redmi 9";
+	compatible = "xiaomi,lancelot", "mediatek,mt6768";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = &framebuffer0;
+	};
+
+	/*
+	 * Reuse the framebuffer LK already configured, so we get a console
+	 * without a DSI driver. Panel is nt36672A (Tianma) FHD+ 1080x2340;
+	 * LK selects one of four LCM variants and passes LCM_name= on the
+	 * cmdline.
+	 */
+	framebuffer0: framebuffer@7dcb0000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0x7dcb0000 0x0 0x2250000>;
+		format = "a8r8g8b8";
+		width = <1080>;
+		stride = <((1080 + 8) * 4)>;
+		height = <2340>;
+	};
+
+	/* Main memory ends exactly where the framebuffer reservation starts. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x3dcb0000>;
+	};
+};
+
+&mt6358keys {
+	key-volume-up {
+		linux,keycodes = <KEY_VOLUMEUP>;
+	};
+};
+
+&mt6358_vdram2_reg {
+	regulator-always-on;
+};
+
+&pmic {
+	/* TODO: verify the PMIC interrupt GPIO on lancelot; 144 is the Volla value. */
+	interrupts-extended = <&pio 144 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+
+	usb_con: connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+	};
+};
+
+&usb2phy {
+	status = "okay";
+};
+
+/*
+ * Not described yet — no mainline driver, or pinout not yet confirmed:
+ *
+ *   touchscreen  Novatek NT36672 on i2c (downstream: CONFIG_TOUCHSCREEN_MTK_NT36672)
+ *   charger      SMB1351, i2c-7 @ 0x55
+ *   USB-C PHY    FUSB303, i2c-7 @ 0x21, int gpio 366
+ *   fingerprint  Goodix
+ *   NFC          NXP PN544 / P61
+ *   audio        mt6768-mt6358 ASoC
+ *   SD host      msdc1 (SDR104) - no msdc node exists in mt6768.dtsi at all
+ */
