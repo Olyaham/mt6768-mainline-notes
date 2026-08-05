@@ -371,3 +371,91 @@ so that path takes SSH access with it.
 For U-Boot to restore the safe path itself it would have to write the BCB the
 moment it starts, which needs MMC up — so there is always a window where a hang
 is unrecoverable without holding the volume keys.
+
+---
+
+## U-Boot actually runs now — three fixes, one blocker left
+
+### 1. `lk_crash`: lk decompresses the kernel
+
+The first attempt produced `androidboot.bootreason=lk_crash` and not a single log
+line, despite a valid AVB footer and a non-zero ramdisk. Comparing the payload of
+a boot image known to work:
+
+```
+working kernel : code0 = 0x00088b1f   ->  1f 8b 08 00 = gzip magic
+u-boot.bin     : magic = "ARM\x64"    ->  raw ARM64 Image
+```
+
+**lk gunzips the kernel before jumping to it.** Hand it something that is not
+gzip and its decompressor dies. Compressing `u-boot.bin` was the fix.
+`scripts/pack-uboot-boot.py` now gzips the payload whenever the template's kernel
+is gzip, and recomputes the header `id` (SHA1) instead of inheriting a stale one.
+
+### 2. `DRAM: 4 GiB` — a probe that lies
+
+`dram_init()` called `get_ram_size(CFG_SYS_SDRAM_BASE, SZ_8G)`, which sizes RAM by
+writing and reading back across up to 8 GiB. On this phone it walks into secure
+memory and reports 4 GiB, so U-Boot relocates to `0x140000000` — past the end of
+physical RAM — and never comes back.
+
+Dropping the probe in favour of the device tree exposed two more layers:
+
+- `gd->ram_size = mt6768_mem_map[1].size` overwrote it with **zero** — that DDR
+  entry has no `.size` field; the original code only worked because the probe
+  overwrote it immediately after.
+- The DTB ends up with **two** memory nodes. U-Boot's `skeleton64.dtsi` already
+  declares `/memory` with `reg = <0 0 0 0>`, so a node named `memory@40000000`
+  becomes a second one, and `fdtdec_setup_mem_size_base()` — which looks up the
+  exact path `/memory` — reads the empty one. Name it plain `memory` so the two
+  merge.
+
+Result: `DRAM: 988.7 MiB`, the contiguous span from `0x40000000` up to the
+framebuffer reservation.
+
+### 3. Still dies right after the DRAM line
+
+The log always stops after `DRAM:` and never reaches a marker placed in
+`board_init()`. In `init_sequence_r`, `initr_caches` (MMU enable) runs before
+`board_init()`, so the fault is in relocation or in bringing up the MMU.
+
+Ruled out, each with an experiment:
+
+- **Relocation target.** Shrinking RAM to 256 MiB moves it into the middle of
+  known-good memory. Identical failure.
+- **Console dying across relocation.** Added `bootph-all` to the console node and
+  a marker that writes straight to ramoops, bypassing the console entirely. The
+  marker never appears — so it is a real hang, not silence.
+- **Framebuffer mapping overlap.** `dram_init` read the framebuffer address with
+  `fdtdec_get_addr()`, a legacy helper that assumes single-cell addresses while
+  this DTS uses `#address-cells = <2>`; it returned 0, putting a 12 MiB mapping at
+  address 0 on top of the device mapping at `mem_map[0]`. Fixed with
+  `fdtdec_get_addr_size_auto_noparent()` — a genuine bug, but not this one.
+
+Next: confirm the MMU is the culprit by running with `CONFIG_SYS_DCACHE_OFF=y`.
+That config currently makes the build itself segfault (`Error 139`), so it needs
+untangling first.
+
+### The test loop matters more than the result
+
+Flashing U-Boot over `recovery` while setting the BCB to `boot-recovery` destroys
+both fallbacks at once: `recovery` is where postmarketOS lives, and **lk does not
+clear the BCB**, so every reset re-enters the hung bootloader. Recovering took
+mtkclient over BROM (hold both volume keys, then plug in USB) to erase `misc`.
+
+The loop that works, and touches the BCB never:
+
+```sh
+# BCB empty, so the default boot target is `boot` = LineageOS
+adb reboot bootloader
+fastboot flash recovery boot-uboot.img
+fastboot reboot recovery     # one-shot: lk honours it directly
+# U-Boot hangs -> watchdog reset -> BCB still empty -> LineageOS comes back
+adb shell cat /sys/fs/pstore/console-ramoops   # the U-Boot log
+```
+
+Self-recovers in about 50 seconds with no hands on the device. Six consecutive
+iterations, no intervention.
+
+The precondition worth stating plainly: **verify an out-of-band recovery path
+before giving up your in-band one.**
