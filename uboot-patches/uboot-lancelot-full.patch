@@ -98,11 +98,58 @@ index 23d0f540..796267f0 100644
  	help
  	  The MediaTek MT6768 (Helio P65) is a mid-range ARMv8.2-A (64-bit) SoC
  	  released in 2019. It has 2x Cortex-A75 @ 2.0 GHz & 6x Cortex-A55 @ 1.7 GHz.
+diff --git a/arch/arm/mach-mediatek/cpu.c b/arch/arm/mach-mediatek/cpu.c
+index 8e8bc4f9..4206eb42 100644
+--- a/arch/arm/mach-mediatek/cpu.c
++++ b/arch/arm/mach-mediatek/cpu.c
+@@ -9,8 +9,11 @@
+ #include <wdt.h>
+ #include <dm/uclass-internal.h>
+ 
++void mt6768_trace(const char *msg);
++
+ int arch_cpu_init(void)
+ {
++	mt6768_trace("[UBOOT] arch_cpu_init\n");
+ 	icache_enable();
+ 
+ 	return 0;
+@@ -18,6 +21,17 @@ int arch_cpu_init(void)
+ 
+ void enable_caches(void)
+ {
+-	/* Enable D-cache. I-cache is already enabled in start.S */
++	/*
++	 * pmOS: U-Boot chet ngay sau dong "DRAM:". initr_caches() chay truoc
++	 * board_init(), nen day la nghi can chinh. Bo bat MMU o muc chay thay vi
++	 * CONFIG_SYS_DCACHE_OFF - config do loai cache_v8.c khoi ban build va
++	 * lam ld segfault vi thieu hang loat ham cache.
++	 */
++	mt6768_trace("[UBOOT] enable_caches: vao\n");
++	if (1) {
++		mt6768_trace("[UBOOT] enable_caches: BO QUA dcache_enable\n");
++		return;
++	}
+ 	dcache_enable();
++	mt6768_trace("[UBOOT] enable_caches: xong\n");
+ }
 diff --git a/arch/arm/mach-mediatek/mt6768/init.c b/arch/arm/mach-mediatek/mt6768/init.c
-index 20673e30..7de81a53 100644
+index 20673e30..13f3f2de 100644
 --- a/arch/arm/mach-mediatek/mt6768/init.c
 +++ b/arch/arm/mach-mediatek/mt6768/init.c
-@@ -101,16 +101,37 @@ int dram_init(void)
+@@ -13,6 +13,11 @@
+ #include <dm.h>
+ #include <env.h>
+ #include <command.h>
++#include <video.h>
++#include <version_string.h>
++
++/* dinh nghia o board/mediatek/mt6768/mt6768.c */
++void mt6768_trace(const char *msg);
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -101,20 +106,42 @@ int dram_init(void)
  		return ret;
  	}
  
@@ -147,12 +194,14 @@ index 20673e30..7de81a53 100644
  	} else {
  		printf("%s: no simplefb node in fdt\n", __func__);
  	}
-@@ -138,13 +159,21 @@ void reset_cpu(void)
- 	writel(0x1209, 0x10007000 + 0x14);
+ 
++	mt6768_trace("[UBOOT] dram_init: xong\n");
+ 	mt6768_mem_map[1].size = gd->ram_size;
+ 	fdt_fixup_memory((void *)gd->fdt_blob, CFG_SYS_SDRAM_BASE,
+ 			 gd->ram_size);
+@@ -139,25 +166,67 @@ void reset_cpu(void)
  }
  
-+void mt6768_trace(const char *msg);
-+
  int board_init(void) {
 +	mt6768_trace("[UBOOT] board_init reached (da qua relocate)\n");
  	return 0;
@@ -169,8 +218,52 @@ index 20673e30..7de81a53 100644
  	const char *cmdline = get_cmdline();
  	char serial[48];
  	int ret;
-@@ -157,7 +186,9 @@ int board_late_init(void)
- 		return ret;
+ 
+-	/* Trigger MUSB probe */
++	/*
++	 * Trigger MUSB probe.
++	 *
++	 * Khong coi la loi chi mang: node trong dtsi khai
++	 * compatible = "mediatek,mt6768-musb" trong khi defconfig bat
++	 * CONFIG_USB_MTU3, nen khong driver nao nhan va tra ve -ENODEV. Tra loi
++	 * o day thi initcall_run_r() dung han va U-Boot khong bao gio ra duoc
++	 * dau nhac - trong khi moi thu con lai (MMC, console, watchdog) da chay.
++	 */
+ 	ret = uclass_get_device(UCLASS_USB_GADGET_GENERIC, 0, &dev);
+-	if (ret) {
+-		printf("%s: Failed to find USB device (err: %d)\n", __func__,
+-		       ret);
+-		return ret;
++	if (ret)
++		printf("%s: khong thay thiet bi USB (err: %d), bo qua\n",
++		       __func__, ret);
++
++	/*
++	 * Dua console ra ca man hinh. May nay khong co UART nao voi toi duoc,
++	 * nhung lk da bat san panel va de lai framebuffer o 0x7dcb0000, nen
++	 * simple-framebuffer dung lai duoc ngay - dung cach postmarketOS ve
++	 * thang vao /dev/fb0.
++	 *
++	 * stdout-path trong device tree chi nhan mot noi, nen phai dat qua bien
++	 * moi truong; CONFIG_CONSOLE_MUX cho phep nhieu dau ra cung luc.
++	 */
++	if (uclass_first_device_err(UCLASS_VIDEO, &dev) == 0) {
++		env_set("stdout", "serial,vidconsole");
++		env_set("stderr", "serial,vidconsole");
++
++		/*
++		 * Banner cua U-Boot in truoc khi console chuyen sang man hinh,
++		 * nen tren may khong thay. In lai o day de nhin bang mat la biet
++		 * dang chay ban build nao.
++		 */
++		printf("\n==================================================\n");
++		printf("  U-Boot tren Xiaomi lancelot (MT6768)\n");
++		printf("  %s\n", version_string);
++		printf("  DRAM : %llu MiB\n",
++		       (unsigned long long)(gd->ram_size >> 20));
++		printf("==================================================\n\n");
++	} else {
++		printf("%s: khong thay thiet bi video\n", __func__);
  	}
  
 +#ifdef CONFIG_POWER
@@ -270,10 +363,10 @@ index 00000000..a983383b
 +}
 diff --git a/configs/mt6768_defconfig b/configs/mt6768_defconfig
 new file mode 100644
-index 00000000..e05d6b8e
+index 00000000..297065bd
 --- /dev/null
 +++ b/configs/mt6768_defconfig
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,72 @@
 +CONFIG_ARM=y
 +CONFIG_COUNTER_FREQUENCY=13000000
 +CONFIG_POSITION_INDEPENDENT=y
@@ -320,7 +413,9 @@ index 00000000..e05d6b8e
 +CONFIG_PHY_MTK_TPHY=y
 +CONFIG_USB=y
 +CONFIG_DM_USB_GADGET=y
-+CONFIG_USB_MTU3=y
++CONFIG_USB_MUSB_HOST=n
++CONFIG_USB_MUSB_GADGET=y
++CONFIG_USB_MUSB_MT85XX=y
 +CONFIG_USB_GADGET=y
 +CONFIG_USB_GADGET_VENDOR_NUM=0x0e8d
 +CONFIG_USB_GADGET_PRODUCT_NUM=0x201c
@@ -338,8 +433,12 @@ index 00000000..e05d6b8e
 +CONFIG_VIDEO_FONT_8X16=y
 +CONFIG_CONSOLE_SCROLL_LINES=5
 +CONFIG_SYS_WHITE_ON_BLACK=y
++CONFIG_CONSOLE_MUX=y
 +CONFIG_BOARD_EARLY_INIT_F=y
 +CONFIG_BOARD_LATE_INIT=y
++CONFIG_BOOTDELAY=8
++CONFIG_BOOTCOMMAND="echo === U-BOOT XONG, RESET SAU 5 GIAY ===; sleep 5; reset"
++CONFIG_USE_BOOTCOMMAND=y
 diff --git a/drivers/serial/Kconfig b/drivers/serial/Kconfig
 index 371d7aa5..de7cd6c2 100644
 --- a/drivers/serial/Kconfig
@@ -519,3 +618,27 @@ index 00000000..ab27096d
 +	.ops = &memlog_serial_ops,
 +	.flags = DM_FLAG_PRE_RELOC,
 +};
+diff --git a/include/configs/mt6768.h b/include/configs/mt6768.h
+index f5b61efa..32caf797 100644
+--- a/include/configs/mt6768.h
++++ b/include/configs/mt6768.h
+@@ -3,4 +3,19 @@
+ 
+ #define CFG_SYS_SDRAM_BASE 0x40000000
+ 
++/*
++ * CONFIG_CONSOLE_MUX keo theo SYS_CONSOLE_IS_IN_ENV, nghia la U-Boot lay console
++ * tu bien moi truong va BO QUA stdout-path trong device tree. May nay khong co
++ * cho luu moi truong ("Loading Environment from nowhere"), nen neu khong dat san
++ * o day thi toan bo giai doan dau khong ra dau ca - ke ca vao RAM.
++ *
++ * `serial` la driver serial_memlog (ghi vao vung console cua ramoops, doc lai
++ * duoc tu Linux sau khi reset); `vidconsole` la man hinh qua simple-framebuffer
++ * ma lk da bat san.
++ */
++#define CFG_EXTRA_ENV_SETTINGS \
++	"stdout=serial,vidconsole\0" \
++	"stderr=serial,vidconsole\0" \
++	"stdin=serial\0"
++
+ #endif /* __MT6768_H */
