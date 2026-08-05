@@ -9,7 +9,7 @@ Hai cho de sai, ca hai deu lam LK chet cam:
   - ramdisk_size = 0  -> lk_crash. Phai giu lai ramdisk cua anh mau.
   - thieu footer AVB  -> lk_crash. Chay avbtool sau khi dong goi.
 
-  ./pack-uboot-boot.py <anh-mau.img> <u-boot.bin> <ket-qua.img>
+  ./pack-uboot-boot.py <anh-mau.img> <payload> <ket-qua.img> [dtb-thay-the]
 """
 import gzip
 import hashlib
@@ -24,7 +24,7 @@ def roundup(n, page):
     return (n + page - 1) // page * page
 
 
-def main(template, uboot, out):
+def main(template, uboot, out, new_dtb=None):
     d = bytearray(open(template, "rb").read())
     if bytes(d[:8]) != MAGIC:
         sys.exit(f"{template}: khong phai Android boot image")
@@ -58,6 +58,9 @@ def main(template, uboot, out):
     ramdisk = bytes(d[ramdisk_off:ramdisk_off + ramdisk_size])
     second = bytes(d[second_off:second_off + second_size])
     dtb = bytes(d[dtb_off:dtb_off + dtb_size])
+    if new_dtb:
+        dtb = open(new_dtb, "rb").read()
+        print(f"dtb thay the : {new_dtb}  {len(dtb)} B")
 
     payload = open(uboot, "rb").read()
     if payload[56:60] != b"ARM\x64":
@@ -82,6 +85,7 @@ def main(template, uboot, out):
 
     head = bytearray(d[:hdr_pages])
     struct.pack_into("<I", head, 8, len(new_kernel))
+    struct.pack_into("<I", head, 1648, len(dtb))
 
     img = bytearray()
     img += head
@@ -114,6 +118,6 @@ def main(template, uboot, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:])

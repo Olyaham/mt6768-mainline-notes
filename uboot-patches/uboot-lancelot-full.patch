@@ -134,22 +134,25 @@ index 8e8bc4f9..4206eb42 100644
 +	mt6768_trace("[UBOOT] enable_caches: xong\n");
  }
 diff --git a/arch/arm/mach-mediatek/mt6768/init.c b/arch/arm/mach-mediatek/mt6768/init.c
-index 20673e30..13f3f2de 100644
+index 20673e30..87d7d8d9 100644
 --- a/arch/arm/mach-mediatek/mt6768/init.c
 +++ b/arch/arm/mach-mediatek/mt6768/init.c
-@@ -13,6 +13,11 @@
+@@ -13,6 +13,14 @@
  #include <dm.h>
  #include <env.h>
  #include <command.h>
 +#include <video.h>
 +#include <version_string.h>
++#include <dm/device-internal.h>
++#include <dm/uclass-internal.h>
++#include <linux/delay.h>
 +
 +/* dinh nghia o board/mediatek/mt6768/mt6768.c */
 +void mt6768_trace(const char *msg);
  
  DECLARE_GLOBAL_DATA_PTR;
  
-@@ -101,20 +106,42 @@ int dram_init(void)
+@@ -101,20 +109,42 @@ int dram_init(void)
  		return ret;
  	}
  
@@ -199,7 +202,7 @@ index 20673e30..13f3f2de 100644
  	mt6768_mem_map[1].size = gd->ram_size;
  	fdt_fixup_memory((void *)gd->fdt_blob, CFG_SYS_SDRAM_BASE,
  			 gd->ram_size);
-@@ -139,25 +166,67 @@ void reset_cpu(void)
+@@ -139,25 +169,73 @@ void reset_cpu(void)
  }
  
  int board_init(void) {
@@ -220,6 +223,11 @@ index 20673e30..13f3f2de 100644
  	int ret;
  
 -	/* Trigger MUSB probe */
+-	ret = uclass_get_device(UCLASS_USB_GADGET_GENERIC, 0, &dev);
+-	if (ret) {
+-		printf("%s: Failed to find USB device (err: %d)\n", __func__,
+-		       ret);
+-		return ret;
 +	/*
 +	 * Trigger MUSB probe.
 +	 *
@@ -229,15 +237,6 @@ index 20673e30..13f3f2de 100644
 +	 * o day thi initcall_run_r() dung han va U-Boot khong bao gio ra duoc
 +	 * dau nhac - trong khi moi thu con lai (MMC, console, watchdog) da chay.
 +	 */
- 	ret = uclass_get_device(UCLASS_USB_GADGET_GENERIC, 0, &dev);
--	if (ret) {
--		printf("%s: Failed to find USB device (err: %d)\n", __func__,
--		       ret);
--		return ret;
-+	if (ret)
-+		printf("%s: khong thay thiet bi USB (err: %d), bo qua\n",
-+		       __func__, ret);
-+
 +	/*
 +	 * Dua console ra ca man hinh. May nay khong co UART nao voi toi duoc,
 +	 * nhung lk da bat san panel va de lai framebuffer o 0x7dcb0000, nen
@@ -256,16 +255,27 @@ index 20673e30..13f3f2de 100644
 +		 * nen tren may khong thay. In lai o day de nhin bang mat la biet
 +		 * dang chay ban build nao.
 +		 */
-+		printf("\n==================================================\n");
++		/* man hinh cong o vien: day xuong vai dong cho khoi bi che */
++		printf("\n\n\n\n\n");
++		printf("==================================================\n");
 +		printf("  U-Boot tren Xiaomi lancelot (MT6768)\n");
 +		printf("  %s\n", version_string);
 +		printf("  DRAM : %llu MiB\n",
 +		       (unsigned long long)(gd->ram_size >> 20));
 +		printf("==================================================\n\n");
++
++		/* Man hinh cong o vien va chu chay nhanh: dung mot nhip cho doc kip. */
++		mdelay(4000);
 +	} else {
 +		printf("%s: khong thay thiet bi video\n", __func__);
  	}
  
++	ret = uclass_get_device(UCLASS_USB_GADGET_GENERIC, 0, &dev);
++	if (ret)
++		printf("%s: khong thay thiet bi USB (err: %d), bo qua\n",
++		       __func__, ret);
++
++
 +#ifdef CONFIG_POWER
  	ret = uclass_get_device_by_driver(UCLASS_PMIC, DM_DRIVER_GET(mtk_pwrap), &dev);
 +#endif
@@ -363,10 +373,10 @@ index 00000000..a983383b
 +}
 diff --git a/configs/mt6768_defconfig b/configs/mt6768_defconfig
 new file mode 100644
-index 00000000..297065bd
+index 00000000..34fdb7c2
 --- /dev/null
 +++ b/configs/mt6768_defconfig
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,78 @@
 +CONFIG_ARM=y
 +CONFIG_COUNTER_FREQUENCY=13000000
 +CONFIG_POSITION_INDEPENDENT=y
@@ -415,7 +425,7 @@ index 00000000..297065bd
 +CONFIG_DM_USB_GADGET=y
 +CONFIG_USB_MUSB_HOST=n
 +CONFIG_USB_MUSB_GADGET=y
-+CONFIG_USB_MUSB_MT85XX=y
++CONFIG_USB_MUSB_MT6768=y
 +CONFIG_USB_GADGET=y
 +CONFIG_USB_GADGET_VENDOR_NUM=0x0e8d
 +CONFIG_USB_GADGET_PRODUCT_NUM=0x201c
@@ -436,9 +446,15 @@ index 00000000..297065bd
 +CONFIG_CONSOLE_MUX=y
 +CONFIG_BOARD_EARLY_INIT_F=y
 +CONFIG_BOARD_LATE_INIT=y
-+CONFIG_BOOTDELAY=8
-+CONFIG_BOOTCOMMAND="echo === U-BOOT XONG, RESET SAU 5 GIAY ===; sleep 5; reset"
++CONFIG_BOOTDELAY=2
++CONFIG_BOOTCOMMAND="echo ==== chep dtb ra cho an toan ====; cp.b 0x4a080000 0x60000000 0x10000; echo ==== BOOTI LINUX 6.18 ====; sleep 3; booti 0x47c80000 - 0x60000000; echo ==== BOOTI THAT BAI, RESET SAU 30s ====; sleep 30; reset"
 +CONFIG_USE_BOOTCOMMAND=y
++CONFIG_CMD_FASTBOOT=y
++CONFIG_USB_FUNCTION_FASTBOOT=y
++CONFIG_FASTBOOT_BUF_ADDR=0x45000000
++CONFIG_FASTBOOT_BUF_SIZE=0x08000000
++CONFIG_FASTBOOT_FLASH=y
++CONFIG_FASTBOOT_FLASH_MMC_DEV=0
 diff --git a/drivers/serial/Kconfig b/drivers/serial/Kconfig
 index 371d7aa5..de7cd6c2 100644
 --- a/drivers/serial/Kconfig
@@ -618,11 +634,31 @@ index 00000000..ab27096d
 +	.ops = &memlog_serial_ops,
 +	.flags = DM_FLAG_PRE_RELOC,
 +};
+diff --git a/drivers/usb/musb-new/mt6768.c b/drivers/usb/musb-new/mt6768.c
+index 015c6479..d64d38fc 100644
+--- a/drivers/usb/musb-new/mt6768.c
++++ b/drivers/usb/musb-new/mt6768.c
+@@ -302,6 +302,15 @@ static int mtk_musb_probe(struct udevice *dev)
+ 	if (!host->host)
+ 		return -EIO;
+ 
++	/*
++	 * KHONG goi usb_add_gadget_udc() o day. Ve ly thuyet no dua controller
++	 * vao danh sach UDC (cac driver musb khac lam vay), nhung tren may nay
++	 * U-Boot chet ngay trong probe. Hau qua la mat luon man hinh neu probe
++	 * chay truoc khi console duoc bat.
++	 *
++	 * Nen `fastboot usb 0` van bao "No UDC available in the system".
++	 * Can tim cach khac; xem lai musb_gadget_setup() co duoc goi khong.
++	 */
+ 	return 0;
+ }
+ 
 diff --git a/include/configs/mt6768.h b/include/configs/mt6768.h
-index f5b61efa..32caf797 100644
+index f5b61efa..08ed2c1a 100644
 --- a/include/configs/mt6768.h
 +++ b/include/configs/mt6768.h
-@@ -3,4 +3,19 @@
+@@ -3,4 +3,31 @@
  
  #define CFG_SYS_SDRAM_BASE 0x40000000
  
@@ -636,9 +672,21 @@ index f5b61efa..32caf797 100644
 + * duoc tu Linux sau khi reset); `vidconsole` la man hinh qua simple-framebuffer
 + * ma lk da bat san.
 + */
++/*
++ * booti tu vá bootargs nay vao node chosen cua dtb truoc khi ban giao, nen
++ * khong can sua dtb. dtb mainline co chosen rong, thieu root= la kernel panic
++ * ngay sau khi khoi tao xong: "VFS: Unable to mount root fs".
++ *
++ * KHONG dung /dev/mmcblkN: hai controller mmc probe bat dong bo nen the SD
++ * luc la mmcblk0, luc la mmcblk1 - doan kieu nao cung co lan sai.
++ * PARTUUID lay tu chu ky bang MBR cua the (kernel in ra "mmcblk1p2 00000000-02"),
++ * on dinh qua moi lan boot. eMMC dung GPT nen GUID khac han, khong dung nham.
++ */
 +#define CFG_EXTRA_ENV_SETTINGS \
 +	"stdout=serial,vidconsole\0" \
 +	"stderr=serial,vidconsole\0" \
-+	"stdin=serial\0"
++	"stdin=serial\0" \
++	"bootargs=console=tty0 earlycon root=PARTUUID=1ace1007-02 rootwait rw " \
++		"loglevel=4 clk_ignore_unused pd_ignore_unused audit=0\0"
 +
  #endif /* __MT6768_H */
