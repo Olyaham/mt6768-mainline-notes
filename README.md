@@ -9,7 +9,7 @@ Linux lancelot 6.18.0 aarch64 GNU/Linux
 PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
 root: PARTUUID=1ace1007-02  (microSD)
 touch: novatek-nvt-ts-spi on spi0.0 -> event1
-MemTotal: 2659860 kB
+MemTotal: 2647064 kB
 ```
 
 This repository is the reference material for that: the **U-Boot port**
@@ -45,7 +45,7 @@ which documents postmarketOS on the **downstream 4.14** kernel.
 | Bootloader | **works** | lk → U-Boot 2026.01-rc2 (`mt6768_defconfig`) → `booti` |
 | Display | **works** | `mediatek-drm`, DSI, `card0-DSI-1` 1080×2340. Needs `clk_ignore_unused pd_ignore_unused` |
 | Touch | **works** | `novatek-nvt-ts-spi`, `novatek,nt36672a-ts`, spi0.0 → `event1`. Needs the vendor blob installed as `/lib/firmware/ts.bin` |
-| RAM | **works** | full 3 GiB declared, `MemTotal 2659860 kB`, no filesystem corruption |
+| RAM | **works** | full 3 GiB declared, `MemTotal 2647064 kB` (was 874832 kB), all 12 firmware carveouts protected, 10 min stress clean, root `rw` |
 | GPU | **works, with caveats** | panfrost, binds via `mediatek,mt8186-mali`. Two 6.19 commits backported: `DATA_INVALID_FAULT` 621 → **0**, total faults −6.3×. Bursty failures remain under memory pressure |
 | Networking | **works** | SSH over USB ECM at `172.16.42.1`, serial console over USB ACM |
 | Battery | **partial** | capacity / voltage / technology / charge_full_design via IIO + an OCV table. `status` is always `Discharging` |
@@ -167,22 +167,91 @@ hand. The 18 regions lk reports:
 | `bff80000..c0000000` | `mblock-12-atf-ramdump-memory` | 512 KiB |
 | `fffff000..100000000` | `mblock-2-dramc-rk1` | 4 KiB |
 
-Two further sub-traps inside that work:
+Four further sub-traps inside that work, each of which had to be hit first:
 
 - **`fdt_fixup_memory()` is an empty stub** when `CONFIG_ARCH_FIXUP_FDT_MEMORY`
   is off — `include/fdt_support.h` gives it an inline `return 0;`. It *succeeds
   without doing anything*, so checking the return value cannot catch it. Write
   the `reg` property yourself, then **read it back out of the blob** as proof.
-- **`no-map` can be silently rejected.** In
-  `drivers/of/of_reserved_mem.c`, a `no-map` region overlapping an
-  already-reserved one returns `-EBUSY` — meaning **all** protection for it is
-  lost, the worst possible outcome. The regions copied from lk therefore do not
-  set `no-map` (plain `memblock_reserve()` cannot fail that way) and are *also*
-  written into the FDT `/memreserve/` block as an independent second layer.
+
+- **`no-map` is silently rejected on overlap, and that costs you everything.**
+  In `drivers/of/of_reserved_mem.c` on 6.18:
+
+  ```c
+  if (nomap) {
+          if (memblock_overlaps_region(&memblock.memory, base, size) &&
+              memblock_is_region_reserved(base, size))
+                  return -EBUSY;          /* protection lost, no message */
+          return memblock_mark_nomap(base, size);
+  }
+  return memblock_reserve(base, size);    /* cannot fail this way */
+  ```
+
+  A `no-map` region overlapping something already reserved is refused outright
+  — the *worst* possible outcome, and it says nothing. Dropping `no-map` and
+  relying on plain `memblock_reserve()` takes the count from partial to
+  **12 of 12 protected**. The regions that genuinely need `no-map`
+  (`tee@70000000`, `atf@4ce00000`, framebuffer, ram_console, pstore, minirdump)
+  come from the mainline DTS, are in the skipped set, and keep theirs.
+  Everything is additionally written into the FDT `/memreserve/` block as an
+  independent second layer.
+
+- **Copy the carveouts in `board_late_init()`, not in `ft_board_setup()`.**
+  `image_setup_linux()` runs in this order:
+
+  ```c
+  boot_fdt_add_mem_rsv_regions(*of_flat_tree);   /* feed LMB */
+  boot_relocate_fdt(of_flat_tree, &of_size);     /* pick where the dtb goes */
+  image_setup_libfdt(...) -> ft_board_setup()    /* too late */
+  ```
+
+  By the time `ft_board_setup()` runs, U-Boot has *already chosen* where to put
+  the dtb — and it chose the middle of `mblock-18-ccci`
+  (`0x7c000000 + 0xc00000`), the memory shared with the modem. Patching the
+  payload dtb early (still at `0x4a080000`, before bootcmd's `cp.b`) means LMB
+  knows the holes before it places anything, for the dtb *and* the initrd.
+  `ft_board_setup()` still runs and is now idempotent — `add=0 skip=18
+  memrsv=0/12` is the correct result there, not a failure.
+
+- **`fdt_open_into()` does not allocate anything.** It only rewrites the
+  `totalsize` field. After `boot_relocate_fdt()` libfdt already knows it has
+  `CONFIG_SYS_FDT_PAD` (12 KiB) of headroom, so asking for more is a claim with
+  nothing behind it and every later write runs past the end of the LMB region.
+  This overran the buffer by 10752 bytes and *worked anyway*, purely because the
+  memory next door happened to be free. Growth now goes through a helper that
+  never exceeds a real, caller-supplied limit: the 64 KiB `cp.b` window on the
+  early path, and zero on the `booti` path.
 
 Keep `bootargs` at `ro` while testing a new memory tier, so that a bad map cannot
 destroy the card. Promote to `rw` only after a tier passes: correct `MemTotal`,
 10 minutes under load, zero `EXT4-fs error`.
+
+Measured on the device once all four were right:
+
+```
+MemTotal            2647064 kB          (was 874832 kB)
+memory reg          40000000 + c0000000 = 3 GiB exactly
+u-boot,lk-memory    40000000+c0000000   (read from lk's FDT at 0x4bc80000)
+lk-resv-copy-early  rc=0 add=12 skip=6  memrsv=12/12
+lk-resv-copy        rc=0 add=0  skip=18 memrsv=0/12   (idempotent, correct)
+/proc/iomem         7c000000-7cbfffff : reserved      (ccci-18 protected)
+dmesg               0 x "Reserved memory ... failed"
+root                rw
+```
+
+Ten-minute stress: 2048 MB allocated and pattern-checked over four passes → 0
+mismatched blocks; 1.2 GB written, cache dropped, re-read → 0 differing files;
+8 CPU threads for 6 minutes at load 8.44 → passed; 0 EXT4 errors, 0 oops, 0
+failed services.
+
+### 4b. U-Boot's RAM console and Linux's ramoops are the same buffer
+
+`serial_memlog` writes to `0x4d05f000`, which is exactly the console zone Linux's
+ramoops uses. That is the whole point — it is how U-Boot's log becomes readable —
+but it means **every U-Boot boot overwrites Linux's console record**.
+`/sys/fs/pstore` will be empty even though the driver is perfectly healthy
+(`4d05f000.ramoops` bound, `CONFIG_PSTORE_CONSOLE=y`). If you want both, give
+them separate regions.
 
 ### 5. `/dev/mmcblkN` numbering changes between boots
 

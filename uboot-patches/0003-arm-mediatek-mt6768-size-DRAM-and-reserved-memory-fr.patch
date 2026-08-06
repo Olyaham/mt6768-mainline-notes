@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Redmi 9 lancelot mainline port <lancelot@example.invalid>
-Date: Thu, 6 Aug 2026 09:10:18 +0700
+Date: Thu, 6 Aug 2026 09:24:38 +0700
 Subject: [PATCH] arm: mediatek: mt6768: size DRAM and reserved memory from the
  lk FDT
 
@@ -28,13 +28,36 @@ missing add up to 291.9 MiB, and one of them - mblock-16-ccci at
 0xae000000, 256 MiB - is memory shared with the modem. That is what ate
 the filesystem.
 
-Both numbers are copied into Linux's dtb in ft_board_setup(), which needs
-CONFIG_OF_BOARD_SETUP=y, and also into the payload dtb still sitting in
-RAM in board_late_init(), so that a failure of one path does not silently
-lose the fixup. Regions from lk that overlap something already present
-are skipped: mainline splits 0x4d000000..0x4d100000 differently, and
-ramoops@4d05f000 must keep its exact address because it is the log
-channel.
+The copy has to happen in board_late_init(), into the payload dtb still
+sitting at 0x4a080000, not only in ft_board_setup(). image_setup_linux()
+runs in this order:
+
+  boot_fdt_add_mem_rsv_regions(*of_flat_tree);   /* feed LMB */
+  boot_relocate_fdt(of_flat_tree, &of_size);     /* pick where the dtb goes */
+  image_setup_libfdt(...) -> ft_board_setup()    /* too late */
+
+By the time ft_board_setup() runs, U-Boot has already chosen where to put
+the dtb - and it chose the middle of mblock-18-ccci (0x7c000000+0xc00000),
+memory shared with the modem. Copying early means LMB knows about the
+carveouts before it places anything, for the dtb and the initrd alike.
+ft_board_setup() still runs and is now idempotent: it reports
+add=0 skip=18 memrsv=0/12, which is the correct result.
+
+Regions from lk that overlap something already present are skipped:
+mainline splits 0x4d000000..0x4d100000 differently, and ramoops@4d05f000
+must keep its exact address because it is the log channel.
+
+Growing the blob goes through mt6768_grow(), which never grows past a
+caller-supplied limit. fdt_open_into() only rewrites the totalsize field;
+it does not allocate, so asking for headroom that does not exist makes
+every later write run off the end of the buffer. On the early path the
+limit is the 64 KiB window bootcmd copies with cp.b. On the booti path it
+is zero: boot_relocate_fdt() has already sized the allocation as
+ft_len + CONFIG_SYS_FDT_PAD and set totalsize to match, so libfdt already
+knows about the headroom and there is nothing left to claim. Before this,
+totalsize was 61173 after relocation and three fdt_open_into() calls added
+another 10752 bytes on top; it only worked because the memory next door
+happened to be free.
 
 Four things this code deliberately does not do:
 
@@ -49,10 +72,13 @@ Four things this code deliberately does not do:
    dependent on call order.
  - It does not set no-map on the regions it adds.
    early_init_dt_reserve_memory() rejects a no-map region that overlaps
-   an already reserved one with -EBUSY, which loses the protection
-   entirely. A plain memblock_reserve() cannot fail that way. The
-   genuine security regions keep no-map because they come from the
-   mainline DTS and are in the skipped set.
+   an already reserved one with -EBUSY, and does so silently, which loses
+   the protection entirely - the worst possible outcome. A plain
+   memblock_reserve() cannot fail that way. With no-map dropped, all
+   12 of 12 copied regions are protected. The genuine security regions
+   (tee@70000000, atf@4ce00000, framebuffer, ram_console, pstore,
+   minirdump) keep the no-map they have in the mainline DTS, because they
+   are in the skipped set.
  - It does not touch gd->ram_size, which stays at the value from the
    built-in DTS. U-Boot relocates to the top of that window and its MMU
    maps only that far; raising it makes U-Boot place itself outside the
@@ -64,8 +90,18 @@ processes it before parsing any node.
 
 Because there is no reliable U-Boot log on this board, each step records
 what it did into /chosen: u-boot,ram-fixup-early, u-boot,ram-fixup-booti,
-u-boot,lk-fdt, u-boot,lk-memory, u-boot,lk-resv and u-boot,lk-resv-copy.
-They can be read from Linux under /proc/device-tree/chosen.
+u-boot,lk-fdt, u-boot,lk-memory, u-boot,lk-resv, u-boot,lk-resv-copy-early
+and u-boot,lk-resv-copy. They can be read from Linux under
+/proc/device-tree/chosen.
+
+Measured on the device: MemTotal goes from 874832 kB to 2647064 kB, the
+memory node reads 40000000 + c0000000, lk-resv-copy-early reports
+add=12 skip=6 memrsv=12/12, /proc/iomem shows 7c000000-7cbfffff reserved,
+and dmesg has no "Reserved memory ... failed" line. Ten minutes of stress
+- 2048 MB allocated and pattern-checked over four passes, 1.2 GB written
+and re-read with the cache dropped, eight CPU threads at load 8.44 - gave
+zero mismatched blocks, zero EXT4 errors and no oops, with the root
+filesystem mounted rw.
 
 dram_init() no longer uses get_ram_size(). Probing by write and read-back
 up to 8 GB walks into the secure regions of this SoC and reports 4 GiB,
@@ -78,11 +114,11 @@ The declared size is clamped to a compile-time ceiling so a new tier can
 be tested one step at a time, and falls back to a known-safe constant if
 the lk FDT cannot be read.
 ---
- arch/arm/mach-mediatek/mt6768/init.c | 993 ++++++++++++++++++++++++---
- 1 file changed, 903 insertions(+), 90 deletions(-)
+ arch/arm/mach-mediatek/mt6768/init.c | 1030 +++++++++++++++++++++++---
+ 1 file changed, 940 insertions(+), 90 deletions(-)
 
 diff --git a/arch/arm/mach-mediatek/mt6768/init.c b/arch/arm/mach-mediatek/mt6768/init.c
-index 20673e3069e..47253191682 100644
+index 20673e3069e..b883536cca5 100644
 --- a/arch/arm/mach-mediatek/mt6768/init.c
 +++ b/arch/arm/mach-mediatek/mt6768/init.c
 @@ -13,9 +13,126 @@
@@ -212,10 +248,44 @@ index 20673e3069e..47253191682 100644
  static struct mm_region mt6768_mem_map[] = {
  	{
  		/* Peripherals */
-@@ -93,6 +210,629 @@ static int get_cmdline_option(const char *cmdline, const char *key, char *out,
+@@ -93,6 +210,665 @@ static int get_cmdline_option(const char *cmdline, const char *key, char *out,
  	return 0;
  }
  
++/*
++ * Make room in the blob, but NEVER past `limit`.
++ *
++ * `limit` is the size of the buffer that ACTUALLY exists, not an estimate:
++ *
++ *  - Early path (board_late_init): the dtb sits at 0x4a080000 and bootcmd
++ *    copies it with `cp.b ... 0x10000`, so the buffer is 64 KiB
++ *    -> limit = MT6768_PAYLOAD_WINDOW.
++ *
++ *  - booti path: boot_relocate_fdt() has already allocated exactly
++ *    of_len = ft_len + CONFIG_SYS_FDT_PAD (0x3000) and set totalsize = of_len.
++ *    That is, libfdt ALREADY knows it has 12 KiB of headroom. Asking for more
++ *    is a claim with nothing behind it: fdt_open_into() only rewrites the
++ *    totalsize field, it does not allocate anything, so subsequent writes run
++ *    past the end of the region LMB handed out.
++ *    -> pass limit = 0, i.e. do not grow at all.
++ *
++ * This was a real bug in v6: after relocation totalsize was 61173 and three
++ * fdt_open_into() calls added another 10752 bytes on top, overrunning the
++ * buffer. It only worked by luck, because the memory next to it happened to be
++ * free; printing the real addresses is what exposed it.
++ */
++#define MT6768_PAYLOAD_WINDOW	0x10000u
++
++static int mt6768_grow(void *blob, unsigned int extra, unsigned int limit)
++{
++	unsigned int want = fdt_totalsize(blob) + extra;
++
++	if (!extra || want > limit)
++		return 0;
++
++	return fdt_open_into(blob, blob, want);
++}
++
 +/*
 + * Return the FDT LK left behind, or NULL. Bounds-check before touching it:
 + * only the DRAM window mapped by U-Boot's MMU may be read.
@@ -402,7 +472,7 @@ index 20673e3069e..47253191682 100644
 + * allocates (dtb, initrd, cmdline), not just the dtb.
 + */
 +static int mt6768_copy_lk_reserved(void *blob, int *added, int *skipped,
-+				   int *rsv)
++				   int *rsv, unsigned int limit)
 +{
 +	const void *f = mt6768_lk_fdt();
 +	const fdt32_t *p;
@@ -417,7 +487,7 @@ index 20673e3069e..47253191682 100644
 +		return -1;
 +
 +	/* Make room ourselves: 12 nodes + 12 memreserve entries. */
-+	err = fdt_open_into(blob, blob, fdt_totalsize(blob) + 4096);
++	err = mt6768_grow(blob, 4096, limit);
 +	if (err)
 +		return err;
 +
@@ -558,7 +628,8 @@ index 20673e3069e..47253191682 100644
 +	return 0;
 +}
 +
-+static int mt6768_fixup_ram(void *blob, const char *marker)
++static int mt6768_fixup_ram(void *blob, const char *marker,
++			    unsigned int limit)
 +{
 +	int node, ac, sc, len, n = 0, dtcnt = 0, ret_oi, ret_sp = 0;
 +	u64 rb_base = 0, rb_size = 0;
@@ -589,7 +660,7 @@ index 20673e3069e..47253191682 100644
 +	 * the old one so it needs none, but the /chosen marker does. The error
 +	 * code is recorded in the marker.
 +	 */
-+	ret_oi = fdt_open_into(blob, blob, fdt_totalsize(blob) + 1024);
++	ret_oi = mt6768_grow(blob, 1024, limit);
 +
 +	node = mt6768_find_memory_node(blob, &dtcnt);
 +	if (node < 0) {
@@ -661,7 +732,7 @@ index 20673e3069e..47253191682 100644
 +static char mt6768_lk_mem[224];
 +static char mt6768_lk_resv[1280];
 +
-+static void mt6768_report_lk_fdt(void *blob)
++static void mt6768_report_lk_fdt(void *blob, unsigned int limit)
 +{
 +	unsigned long lk = (unsigned long)get_prev_bl_fdt_addr();
 +	const void *f = (const void *)lk;
@@ -742,7 +813,7 @@ index 20673e3069e..47253191682 100644
 +	 * three strings can reach ~1.6 KiB, and fdt_setprop() short on space
 +	 * fails SILENTLY — the very trap that cost an earlier test round.
 +	 */
-+	ret_oi = fdt_open_into(blob, blob, fdt_totalsize(blob) + 2560);
++	ret_oi = mt6768_grow(blob, 2560, limit);
 +
 +	node = fdt_path_offset(blob, "/chosen");
 +	if (node < 0)
@@ -814,7 +885,7 @@ index 20673e3069e..47253191682 100644
 +		return;
 +	}
 +
-+	mt6768_fixup_ram(blob, "u-boot,ram-fixup-early");
++	mt6768_fixup_ram(blob, "u-boot,ram-fixup-early", MT6768_PAYLOAD_WINDOW);
 +
 +	/*
 +	 * Copy LK's reserved regions HERE, not waiting for ft_board_setup().
@@ -827,7 +898,8 @@ index 20673e3069e..47253191682 100644
 +		int added = 0, skipped = 0, rsv = 0, rc, cn;
 +		char msg[96];
 +
-+		rc = mt6768_copy_lk_reserved(blob, &added, &skipped, &rsv);
++		rc = mt6768_copy_lk_reserved(blob, &added, &skipped, &rsv,
++					     MT6768_PAYLOAD_WINDOW);
 +		snprintf(msg, sizeof(msg), "rc=%d add=%d skip=%d memrsv=%d/%d",
 +			 rc, added, skipped, rsv, fdt_num_mem_rsv(blob));
 +		printf("%s: copy reserved-memory from LK: %s\n", __func__, msg);
@@ -842,7 +914,7 @@ index 20673e3069e..47253191682 100644
  int dram_init(void)
  {
  	int ret = fdtdec_setup_mem_size_base();
-@@ -101,23 +841,57 @@ int dram_init(void)
+@@ -101,23 +877,57 @@ int dram_init(void)
  		return ret;
  	}
  
@@ -909,7 +981,7 @@ index 20673e3069e..47253191682 100644
  	return 0;
  }
  
-@@ -139,25 +913,83 @@ void reset_cpu(void)
+@@ -139,25 +949,83 @@ void reset_cpu(void)
  }
  
  int board_init(void) {
@@ -999,7 +1071,7 @@ index 20673e3069e..47253191682 100644
  
  	/*
       * Set our custom kernel/FDT/ramdisk addresses
-@@ -195,90 +1027,71 @@ int board_late_init(void)
+@@ -195,90 +1063,72 @@ int board_late_init(void)
  	return 0;
  }
  
@@ -1026,12 +1098,12 @@ index 20673e3069e..47253191682 100644
 +	const void *lk_fdt = get_prevbl_fdt_addr();
 +	int err;
 +
-+	err = mt6768_fixup_ram(blob, "u-boot,ram-fixup-booti");
++	err = mt6768_fixup_ram(blob, "u-boot,ram-fixup-booti", 0);
 +	if (err)
 +		return err;
 +
 +	/* Measurement: copy LK's real list to /chosen to read it from Linux. */
-+	mt6768_report_lk_fdt(blob);
++	mt6768_report_lk_fdt(blob, 0);
  
  	/*
 -	 * Extend the FDT by the following estimated size:
@@ -1050,7 +1122,8 @@ index 20673e3069e..47253191682 100644
 -	fdt_for_each_subnode(node, src, offset) {
 -		name = fdt_get_name(src, node, NULL);
 -		printf("setup node: %s\n", name);
-+		rc = mt6768_copy_lk_reserved(blob, &added, &skipped, &rsv);
++		rc = mt6768_copy_lk_reserved(blob, &added, &skipped, &rsv,
++					     0);
  
 -		addr = fdtdec_get_addr_size_auto_parent(src, offset, node,
 -							"reg", 0, &size,

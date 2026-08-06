@@ -1,6 +1,48 @@
 # Linux mainline chi nhan ~871 MB tren Redmi 9 (lancelot)
 
-> **TRANG THAI HIEN TAI — doc muc 13 truoc.** Vong 3 da ghi duoc node memory,
+> **DA XONG — ket qua cuoi cung, do that tren may.**
+>
+> ```
+> MemTotal          : 2647064 kB   (truoc: 874832 kB)
+> memory reg        : 40000000 + c0000000        = 3 GiB tron
+> u-boot,lk-memory  : 40000000+c0000000          (doc tu FDT cua LK @ 0x4bc80000)
+> lk-resv-copy-early: rc=0 them=12 bo-qua=6 memrsv=12/12
+> lk-resv-copy      : rc=0 them=0  bo-qua=18 memrsv=0/12   (idempotent, dung)
+> /proc/iomem       : 7c000000-7cbfffff reserved  (ccci-18 da duoc bao ve)
+> dmesg "Reserved memory ... failed" : 0
+> root              : rw
+> ```
+>
+> Stress 10 phut: cap phat 2048 MB + kiem mau 4 vong = 0 khoi lech; ghi/xoa
+> cache/doc lai 1,2 GB = 0 tep lech; ep 8 luong CPU 6 phut (load 8,44) = qua;
+> 0 loi EXT4; 0 Oops/BUG; 0 dich vu failed.
+>
+> **Ba thay doi lam nen ket qua nay, khong co trong than bai duoi day:**
+>
+> 1. **Chep vung dat truoc SOM**, trong `board_late_init()` chu khong chi
+>    `ft_board_setup()`. `image_setup_linux()` goi
+>    `boot_fdt_add_mem_rsv_regions()` roi `boot_relocate_fdt()` **truoc**
+>    `image_setup_libfdt()`, nen den luc `ft_board_setup()` chay thi U-Boot da
+>    chon xong cho dat dtb — va no chon giua `mblock-18-ccci`
+>    (`0x7c000000+0xc00000`), vung chia se voi modem.
+> 2. **Bo `no-map`** cho 12 vung chep tu LK. Trong `of_reserved_mem.c` cua 6.18,
+>    vung `no-map` giao voi vung da giu bi tra `-EBUSY` **im lang** — mat sach
+>    su bao ve. Bo di thi du **12/12** vung duoc bao ve. Sau vung bao mat that
+>    (`tee`, `atf`, framebuffer, ram_console, pstore, minirdump) nam trong nhom
+>    bo qua nen van giu `no-map` cua mainline.
+> 3. **`mt6768_grow()`** — `fdt_open_into()` chi ghi lai truong `totalsize`,
+>    khong xin them bo nho. Sau `boot_relocate_fdt()` thi libfdt DA biet no co
+>    `CONFIG_SYS_FDT_PAD` = 12 KiB trong; noi them nua la khai khong co thuc va
+>    cac lan ghi sau tran ra ngoai vung LMB. Ban v6 tran 10752 byte, chay duoc
+>    chi vi cho ke ben tinh co con trong.
+>
+> Phan con lai cua tai lieu la nhat ky theo dung thu tu no xay ra, ke ca hai
+> ket luan sai o muc 4 va muc 5. Doan canh bao ben duoi la trang thai o vong 4,
+> khong phai trang thai cuoi.
+
+---
+
+> **TRANG THAI VONG 4 (da vuot qua).** Vong 3 da ghi duoc node memory,
 > nhung khai 3 GiB **lam hong du lieu the nho** (EXT4 bad extent, nhi phan doc
 > len thanh rac). Ban hien tai (v4) **da quay ve con so an toan `0x3e605000`**
 > va chi lam viec do dac: doc danh sach `reserved-memory` that ma LK de lai.

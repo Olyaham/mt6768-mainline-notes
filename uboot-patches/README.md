@@ -23,7 +23,7 @@ make CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
 ```
 
 Verified: the series applies with `git am` and builds clean on that commit,
-producing `u-boot.bin` of 578 760 bytes with an ARM64 image header. Check it:
+producing `u-boot.bin` of 578 808 bytes with an ARM64 image header. Check it:
 
 ```sh
 od -A d -t x1 -j 56 -N 4 u-boot.bin      # must read: 41 52 4d 64  ("ARM\x64")
@@ -75,6 +75,12 @@ a live system returns pixel data — lk paints its logo there, and it would eras
 the log at exactly the reset you need it for.
 
 The driver is generic; it is useful on any MediaTek phone with a ramoops zone.
+
+**Price of doing it this way:** U-Boot and Linux are now sharing one buffer, so
+every U-Boot boot overwrites Linux's own console record. `/sys/fs/pstore` will be
+empty even though `4d05f000.ramoops` bound correctly and `CONFIG_PSTORE_CONSOLE=y`
+— which looks exactly like a broken ramoops setup and is not. Give them separate
+regions if you need both.
 
 ### 0002 — board support, and four things that stopped it building
 
@@ -135,9 +141,32 @@ Three deliberate non-actions, each of which is a trap in its own right:
   size — into the same node.
 - `no-map` is **not** set on the added regions.
   `early_init_dt_reserve_memory()` rejects a `no-map` region overlapping an
-  already-reserved one with `-EBUSY`, losing the protection entirely; a plain
-  `memblock_reserve()` cannot fail that way. Everything is additionally written
-  into the FDT `/memreserve/` block as an independent second layer.
+  already-reserved one with `-EBUSY`, **silently**, losing the protection
+  entirely; a plain `memblock_reserve()` cannot fail that way. Dropping it takes
+  the result to **12 of 12 protected**. The regions that genuinely need `no-map`
+  (`tee@70000000`, `atf@4ce00000`, framebuffer, ram_console, pstore, minirdump)
+  come from the mainline DTS and are in the skipped set, so they keep theirs.
+  Everything is additionally written into the FDT `/memreserve/` block as an
+  independent second layer.
+
+And two things it does that are not obvious:
+
+- **The copy happens in `board_late_init()`, not only in `ft_board_setup()`.**
+  `image_setup_linux()` calls `boot_fdt_add_mem_rsv_regions()` and then
+  `boot_relocate_fdt()` *before* `image_setup_libfdt()`, so by the time
+  `ft_board_setup()` runs U-Boot has already picked where the dtb goes — and it
+  picked the middle of `mblock-18-ccci` (`0x7c000000 + 0xc00000`), the memory
+  shared with the modem. Patching the payload dtb early, while it is still at
+  `0x4a080000`, lets LMB avoid the holes for the dtb and the initrd alike.
+  `ft_board_setup()` still runs and is idempotent: `add=0 skip=18 memrsv=0/12`
+  there is the *correct* result.
+- **Every blob growth goes through `mt6768_grow()`, bounded by a real limit.**
+  `fdt_open_into()` only rewrites the `totalsize` field; it allocates nothing.
+  After `boot_relocate_fdt()`, libfdt already accounts for
+  `CONFIG_SYS_FDT_PAD` (12 KiB), so claiming more headroom makes later writes
+  run off the end of the LMB region. This overran by 10752 bytes and worked
+  anyway, purely because the neighbouring memory happened to be free. The limit
+  is the 64 KiB `cp.b` window on the early path, and zero on the `booti` path.
 
 `gd->ram_size` is left alone at `0x3dcb0000`. That is the window U-Boot
 relocates into and the only range its MMU maps; raising it makes U-Boot place
@@ -149,10 +178,25 @@ Since there is no dependable U-Boot log here, every step writes what it did into
 
 ```sh
 cat /proc/device-tree/chosen/u-boot,ram-fixup-booti
-cat /proc/device-tree/chosen/u-boot,lk-memory     # 40000000+c0000000
-cat /proc/device-tree/chosen/u-boot,lk-resv       # all 18 regions
-cat /proc/device-tree/chosen/u-boot,lk-resv-copy  # rc=0 added=12 skipped=6 memrsv=12/12
+cat /proc/device-tree/chosen/u-boot,lk-memory          # 40000000+c0000000
+cat /proc/device-tree/chosen/u-boot,lk-resv            # all 18 regions
+cat /proc/device-tree/chosen/u-boot,lk-resv-copy-early # rc=0 add=12 skip=6  memrsv=12/12
+cat /proc/device-tree/chosen/u-boot,lk-resv-copy       # rc=0 add=0  skip=18 memrsv=0/12
 ```
+
+The second line reading `add=0 skip=18` is **correct**, not a failure: the early
+path already did the work, so the `booti` path finds nothing left to do.
+
+Measured result on the device:
+
+```
+MemTotal   2647064 kB (was 874832 kB)   /proc/iomem  7c000000-7cbfffff : reserved
+dmesg      0 x "Reserved memory ... failed"          root  rw
+```
+
+Ten-minute stress after that: 2048 MB allocated and pattern-checked over four
+passes, 1.2 GB written and re-read with the cache dropped, 8 CPU threads for
+6 minutes at load 8.44 — zero mismatched blocks, zero EXT4 errors, no oops.
 
 ## Booting a kernel with no storage driver
 
@@ -181,7 +225,10 @@ swallows the dtb, giving `ERROR: Did not find a cmdline Flattened Device Tree`.
   be tested one step at a time.
 - `bootargs` in `include/configs/mt6768.h` hardcodes
   `root=PARTUUID=1ace1007-02`, which is this particular microSD. Change it for
-  your card. Keep it `ro` while testing a new memory tier.
+  your card. It ships as `rw` because the full 3 GiB tier has passed its load
+  test; set it back to `ro` while testing a new tier.
+- `serial_memlog` and Linux's ramoops share `0x4d05f000`, so `/sys/fs/pstore`
+  stays empty on a U-Boot boot (see 0001).
 
 ## License
 

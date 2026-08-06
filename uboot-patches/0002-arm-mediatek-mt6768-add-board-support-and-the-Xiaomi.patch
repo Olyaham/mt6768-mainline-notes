@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Redmi 9 lancelot mainline port <lancelot@example.invalid>
-Date: Thu, 6 Aug 2026 09:10:18 +0700
+Date: Thu, 6 Aug 2026 09:24:38 +0700
 Subject: [PATCH] arm: mediatek: mt6768: add board support and the Xiaomi Redmi
  9 target
 
