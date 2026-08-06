@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Redmi 9 lancelot mainline port <lancelot@example.invalid>
-Date: Thu, 6 Aug 2026 09:08:05 +0700
+Date: Thu, 6 Aug 2026 09:10:18 +0700
 Subject: [PATCH] arm: mediatek: mt6768: size DRAM and reserved memory from the
  lk FDT
 
@@ -78,11 +78,11 @@ The declared size is clamped to a compile-time ceiling so a new tier can
 be tested one step at a time, and falls back to a known-safe constant if
 the lk FDT cannot be read.
 ---
- arch/arm/mach-mediatek/mt6768/init.c | 992 ++++++++++++++++++++++++---
- 1 file changed, 902 insertions(+), 90 deletions(-)
+ arch/arm/mach-mediatek/mt6768/init.c | 993 ++++++++++++++++++++++++---
+ 1 file changed, 903 insertions(+), 90 deletions(-)
 
 diff --git a/arch/arm/mach-mediatek/mt6768/init.c b/arch/arm/mach-mediatek/mt6768/init.c
-index 20673e3069e..9fb4afe44f1 100644
+index 20673e3069e..47253191682 100644
 --- a/arch/arm/mach-mediatek/mt6768/init.c
 +++ b/arch/arm/mach-mediatek/mt6768/init.c
 @@ -13,9 +13,126 @@
@@ -212,7 +212,7 @@ index 20673e3069e..9fb4afe44f1 100644
  static struct mm_region mt6768_mem_map[] = {
  	{
  		/* Peripherals */
-@@ -93,6 +210,628 @@ static int get_cmdline_option(const char *cmdline, const char *key, char *out,
+@@ -93,6 +210,629 @@ static int get_cmdline_option(const char *cmdline, const char *key, char *out,
  	return 0;
  }
  
@@ -614,7 +614,7 @@ index 20673e3069e..9fb4afe44f1 100644
 +
 +	ret_sp = fdt_setprop(blob, node, "reg", cells, n * sizeof(cells[0]));
 +
-+	/* Read back from the blob itself: that is the evidence, not the retval. */
++	/* Read back from the blob: that is the evidence, not the retval. */
 +	p = fdt_getprop(blob, node, "reg", &len);
 +	if (p && len >= (ac + sc) * (int)sizeof(*p)) {
 +		rb_base = mt6768_read_cells(p, ac);
@@ -817,10 +817,11 @@ index 20673e3069e..9fb4afe44f1 100644
 +	mt6768_fixup_ram(blob, "u-boot,ram-fixup-early");
 +
 +	/*
-+	 * Copy LK's reserved regions RIGHT HERE, not waiting for ft_board_setup.
-+	 * See the long comment on mt6768_copy_lk_reserved(): they must be in the
-+	 * dtb before image_setup_linux() calls boot_fdt_add_mem_rsv_regions(),
-+	 * otherwise LMB places the dtb in the middle of a firmware region.
++	 * Copy LK's reserved regions HERE, not waiting for ft_board_setup().
++	 * See the long comment on mt6768_copy_lk_reserved(): they must be in
++	 * the dtb before image_setup_linux() calls
++	 * boot_fdt_add_mem_rsv_regions(), otherwise LMB places the dtb in the
++	 * middle of a firmware region.
 +	 */
 +	{
 +		int added = 0, skipped = 0, rsv = 0, rc, cn;
@@ -841,7 +842,7 @@ index 20673e3069e..9fb4afe44f1 100644
  int dram_init(void)
  {
  	int ret = fdtdec_setup_mem_size_base();
-@@ -101,23 +840,57 @@ int dram_init(void)
+@@ -101,23 +841,57 @@ int dram_init(void)
  		return ret;
  	}
  
@@ -908,7 +909,7 @@ index 20673e3069e..9fb4afe44f1 100644
  	return 0;
  }
  
-@@ -139,25 +912,83 @@ void reset_cpu(void)
+@@ -139,25 +913,83 @@ void reset_cpu(void)
  }
  
  int board_init(void) {
@@ -948,7 +949,7 @@ index 20673e3069e..9fb4afe44f1 100644
 +	 * Do not treat a failure as fatal: the node in the dtsi declares
 +	 * compatible = "mediatek,mt6768-musb" while the defconfig enables
 +	 * CONFIG_USB_MTU3, so no driver matches and it returns -ENODEV.
-+	 * Returning that error here stops initcall_run_r() dead and U-Boot never
++	 * Returning that error stops initcall_run_r() dead and U-Boot never
 +	 * reaches the prompt - while everything else (MMC, console, watchdog)
 +	 * already runs.
 +	 */
@@ -998,7 +999,7 @@ index 20673e3069e..9fb4afe44f1 100644
  
  	/*
       * Set our custom kernel/FDT/ramdisk addresses
-@@ -195,90 +1026,71 @@ int board_late_init(void)
+@@ -195,90 +1027,71 @@ int board_late_init(void)
  	return 0;
  }
  
@@ -1131,7 +1132,7 @@ index 20673e3069e..9fb4afe44f1 100644
 +	 *   - Conversely mblock-16-ccci (256 MiB shared with the modem) did NOT
 +	 *     get no-map because LK does not mark it.
 +	 *
-+	 * Losing ramoops means losing the log channel for when the device dies —
++	 * Losing ramoops means losing the log channel when the device dies —
 +	 * the one tool most needed while trying to extend memory.
 +	 *
 +	 * Replaced by mt6768_copy_lk_reserved() above: it does check for

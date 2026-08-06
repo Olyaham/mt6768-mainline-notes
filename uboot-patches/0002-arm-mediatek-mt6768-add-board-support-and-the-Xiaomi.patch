@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Redmi 9 lancelot mainline port <lancelot@example.invalid>
-Date: Thu, 6 Aug 2026 09:08:05 +0700
+Date: Thu, 6 Aug 2026 09:10:18 +0700
 Subject: [PATCH] arm: mediatek: mt6768: add board support and the Xiaomi Redmi
  9 target
 
@@ -298,7 +298,7 @@ index 00000000000..5f748e52195
 +}
 diff --git a/configs/mt6768_defconfig b/configs/mt6768_defconfig
 new file mode 100644
-index 00000000000..0081e8add09
+index 00000000000..4483770b763
 --- /dev/null
 +++ b/configs/mt6768_defconfig
 @@ -0,0 +1,85 @@
@@ -379,7 +379,7 @@ index 00000000000..0081e8add09
 +CONFIG_BOARD_EARLY_INIT_F=y
 +CONFIG_BOARD_LATE_INIT=y
 +CONFIG_BOOTDELAY=2
-+CONFIG_BOOTCOMMAND="echo ==== chep dtb ra cho an toan ====; cp.b 0x4a080000 0x60000000 0x10000; echo ==== BOOTI LINUX 6.18 ====; sleep 3; booti 0x47c80000 - 0x60000000; echo ==== BOOTI THAT BAI, RESET SAU 30s ====; sleep 30; reset"
++CONFIG_BOOTCOMMAND="echo ==== copying dtb somewhere safe ====; cp.b 0x4a080000 0x60000000 0x10000; echo ==== BOOTI LINUX 6.18 ====; sleep 3; booti 0x47c80000 - 0x60000000; echo ==== BOOTI FAILED, RESET IN 30s ====; sleep 30; reset"
 +CONFIG_USE_BOOTCOMMAND=y
 +CONFIG_CMD_FASTBOOT=y
 +CONFIG_USB_FUNCTION_FASTBOOT=y
