@@ -1,0 +1,54 @@
+# Never commit keys or device credentials
+adbkey
+adbkey.pub
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+authorized_keys
+machine-id
+known_hosts
+wifi.conf
+wpa_supplicant.conf
+
+# Large binaries: describe how to build them, do not ship them
+*.img
+*.img.gz
+*.bin
+*.dtb
+*.dtbo
+*.ko
+Image
+Image.gz
+zImage
+*.tar
+*.tar.gz
+*.tar.xz
+*.tgz
+*.zip
+*.7z
+rootfs*
+disk.raw
+
+# Vendor firmware blobs must be extracted from the owner's own ROM
+*.fw
+nvt_*.bin
+WIFI_RAM_CODE_*
+soc?_?_*.bin
+
+# Photos and screenshots of the device
+*.jpg
+*.jpeg
+*.png
+*.mp4
+
+# Build and editor junk
+.DS_Store
+*.o
+*.su
+*.a
+*.cmd
+.config
+.config.old
+__pycache__/
+*.pyc

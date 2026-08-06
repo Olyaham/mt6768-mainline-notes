@@ -1,52 +1,55 @@
 #!/usr/bin/env python3
-"""Doc lai log cua U-Boot sau khi may khoi dong lai.
+"""Read back U-Boot's console log after the phone has rebooted.
 
-Redmi 9 khong co UART nao voi toi duoc ma khong thao may, nen U-Boot ghi console
-vao RAM roi doi Linux doc ho. Co hai duong, doc ca hai:
+The Redmi 9 has no UART that can be reached without opening the case, so U-Boot
+writes its console into RAM and lets the next Linux read it out. There are two
+paths; this script tries both:
 
-  1. /sys/fs/pstore/console-ramoops - duong chinh, khong can cong cu gi
-  2. doc thang 0x4d05f000 qua /dev/mem - dung khi pstore chua kip phoi ra,
-     hoac khi muon xem noi dung ngay trong lan boot hien tai
+  1. /sys/fs/pstore/console-ramoops - the normal one, needs no tooling
+  2. reading 0x4d05f000 through /dev/mem - useful when pstore has not exposed
+     the record yet, or to look at the buffer within the current boot
 
-Ca hai deu tro toi mot cho: vung console cua ramoops, dinh dang
-persistent_ram_buffer. Duoi vung framebuffer thi KHONG dung duoc - lk ve logo
-len do va se xoa mat log ngay o lan reset sau khi treo.
+Both point at the same place: the console zone of the ramoops reservation, in
+persistent_ram_buffer format. The tail of the framebuffer reservation is NOT
+usable - lk paints its logo there and would erase the log on exactly the reset
+that follows a hang.
 
-Chay tren may bang root:  read-uboot-log.py
+Run on the device as root:  read-uboot-log.py
 """
 import os
 import struct
 import sys
 
-MEMLOG_BASE = 0x4D05F000        # vung console cua ramoops
+MEMLOG_BASE = 0x4D05F000        # ramoops console zone
 MEMLOG_SIZE = 0x00040000
-MEMLOG_MAGIC = 0x43474244          # "DBGC", PERSISTENT_RAM_SIG cua Linux
+MEMLOG_MAGIC = 0x43474244          # "DBGC", Linux PERSISTENT_RAM_SIG
 HDR = struct.Struct("<III")        # sig, start, size (persistent_ram_buffer)
 
 
 def read_memlog():
-    """Doc thang vung ramoops qua /dev/mem.
+    """Read the ramoops region directly through /dev/mem.
 
-    Dung pread chu khong mmap: vung nay la reserved memory, mmap no roi cham vao
-    la an SIGBUS (khong bat duoc trong Python), con pread thi chi tra ve loi.
+    Uses pread rather than mmap: this is reserved memory, and touching an mmap
+    of it raises SIGBUS (which Python cannot catch), whereas pread merely
+    returns an error.
     """
     if not os.path.exists("/dev/mem"):
-        return "khong co /dev/mem (can CONFIG_DEVMEM=y)"
+        return "no /dev/mem (CONFIG_DEVMEM=y required)"
     try:
         fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
     except PermissionError:
-        return "khong doc duoc /dev/mem (can root)"
+        return "cannot open /dev/mem (root required)"
     try:
         try:
             head = os.pread(fd, HDR.size, MEMLOG_BASE)
         except OSError as exc:
-            return f"khong doc duoc {MEMLOG_BASE:#x}: {exc}"
+            return f"cannot read {MEMLOG_BASE:#x}: {exc}"
         if len(head) < HDR.size:
-            return f"doc thieu tai {MEMLOG_BASE:#x}"
+            return f"short read at {MEMLOG_BASE:#x}"
         magic, length, _mirror = HDR.unpack(head)
         if magic != MEMLOG_MAGIC:
-            return (f"khong thay chu ky DBGC tai {MEMLOG_BASE:#x} "
-                    f"(doc duoc {magic:#010x})")
+            return (f"no DBGC signature at {MEMLOG_BASE:#x} "
+                    f"(read {magic:#010x})")
         length = min(length, MEMLOG_SIZE - HDR.size)
         out = []
         pos = 0
@@ -57,7 +60,7 @@ def read_memlog():
                 break
             out.append(chunk)
             pos += len(chunk)
-        return f"[{length} byte]\n" + b"".join(out).decode(errors="replace")
+        return f"[{length} bytes]\n" + b"".join(out).decode(errors="replace")
     finally:
         os.close(fd)
 
@@ -65,12 +68,12 @@ def read_memlog():
 def read_ramoops():
     path = "/sys/fs/pstore"
     if not os.path.isdir(path):
-        return "khong co /sys/fs/pstore"
+        return "no /sys/fs/pstore"
     out = []
     try:
         names = sorted(os.listdir(path))
     except PermissionError:
-        return "khong doc duoc /sys/fs/pstore (can root)"
+        return "cannot list /sys/fs/pstore (root required)"
     for name in names:
         if "console" not in name and "dmesg" not in name:
             continue
@@ -78,9 +81,9 @@ def read_ramoops():
             with open(os.path.join(path, name), errors="replace") as f:
                 body = f.read()
         except OSError as exc:
-            body = f"(khong doc duoc: {exc})"
+            body = f"(cannot read: {exc})"
         out.append(f"--- {name} ---\n{body}")
-    return "\n".join(out) if out else "(khong co ban ghi console nao)"
+    return "\n".join(out) if out else "(no console record)"
 
 
 def main():

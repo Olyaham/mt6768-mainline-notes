@@ -1,15 +1,350 @@
-# MT6768 / MT6769T mainline notes
+# MT6768 / MT6769T mainline — Xiaomi Redmi 9 (`lancelot`)
 
-Research notes toward running a mainline Linux kernel on MediaTek MT6768-family
-SoCs, with the Xiaomi Redmi 9 (`lancelot`, reports `Machine model: MT6769T`) as the
-target device.
+**Debian 13 (trixie) on mainline Linux 6.18, with Phosh, a working display,
+touchscreen and GPU — booted through a U-Boot port that runs as a second stage
+under MediaTek lk.** No vendor 4.14 kernel is involved anywhere in that path.
 
-Companion to [redmi9-lancelot-postmarketos](https://github.com/hataketsu/redmi9-lancelot-postmarketos),
-which documents getting postmarketOS running on the **downstream 4.14** kernel.
+```
+Linux lancelot 6.18.0 aarch64 GNU/Linux
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+root: PARTUUID=1ace1007-02  (microSD)
+touch: novatek-nvt-ts-spi on spi0.0 -> event1
+MemTotal: 2659860 kB
+```
+
+This repository is the reference material for that: the **U-Boot port**
+([`uboot-patches/`](uboot-patches/)), the **kernel patches**
+([`kernel-patches/`](kernel-patches/)), the **tooling**
+([`scripts/`](scripts/)), the detailed **engineering write-ups**
+([`docs/`](docs/), in Vietnamese), and — below — the research log of how it got
+there, including the parts that were wrong.
+
+Companion repository:
+[redmi9-lancelot-postmarketos](https://github.com/hataketsu/redmi9-lancelot-postmarketos),
+which documents postmarketOS on the **downstream 4.14** kernel.
+
+## The device
+
+| | |
+|---|---|
+| Phone | Xiaomi Redmi 9, codename **`lancelot`**, non-A/B, bootloader unlocked |
+| SoC | **MT6769T** (Helio G80), an **MT6768**-family part. Code, defconfigs and the SoC dtsi all say `mt6768`; the board DTS files say `mt6769t` |
+| RAM | 3 GiB (`0x40000000`–`0x100000000`) |
+| PMIC | MT6358 (HWCID `0x5820`) |
+| GPU | Mali-G52 MC2 r1p0 @ `0x13040000` |
+| Panel | 1080×2340 DSI (Tianma or Huaxing variant) |
+| Touch | Novatek NT36672A on SPI |
+| Charger | SMB1351 on i2c7 @0x55 |
+| WiFi/BT/GPS/FM | MediaTek CONNAC gen1 "connsys", integrated in the SoC |
+| Storage | eMMC is **worn out** (`life_time 0x0b 0x0b` = past its rated life). Everything runs from microSD; eMMC only keeps the small read-mostly `boot`/`recovery` partitions |
+
+## What works, and what does not
+
+| Area | Status | Detail |
+|---|---|---|
+| Bootloader | **works** | lk → U-Boot 2026.01-rc2 (`mt6768_defconfig`) → `booti` |
+| Display | **works** | `mediatek-drm`, DSI, `card0-DSI-1` 1080×2340. Needs `clk_ignore_unused pd_ignore_unused` |
+| Touch | **works** | `novatek-nvt-ts-spi`, `novatek,nt36672a-ts`, spi0.0 → `event1`. Needs the vendor blob installed as `/lib/firmware/ts.bin` |
+| RAM | **works** | full 3 GiB declared, `MemTotal 2659860 kB`, no filesystem corruption |
+| GPU | **works, with caveats** | panfrost, binds via `mediatek,mt8186-mali`. Two 6.19 commits backported: `DATA_INVALID_FAULT` 621 → **0**, total faults −6.3×. Bursty failures remain under memory pressure |
+| Networking | **works** | SSH over USB ECM at `172.16.42.1`, serial console over USB ACM |
+| Battery | **partial** | capacity / voltage / technology / charge_full_design via IIO + an OCV table. `status` is always `Discharging` |
+| PMIC IRQ | **broken** | ~39 000 IRQ/s storm on IRQ 172 / EINT 144, 14–22 % CPU permanently. A real mainline bug was found and fixed — it is **not** the cause |
+| WiFi (built-in) | **does not work** | CONNAC gen1 connsys, unsupported by mainline. A full gen4m forward-port builds clean (5 `.ko`) but has **never been run** |
+| WiFi (workaround) | untested | USB dongle over OTG; drivers configured, no hardware test yet |
+| Charging | **not done** | no mainline SMB1351 driver exists |
+| Bluetooth, camera, audio, modem | **not done** | BT shares the same connsys blocker |
+
+## Quick start
+
+```sh
+# 1. U-Boot
+git clone https://github.com/mt6768-mainline/u-boot && cd u-boot
+git checkout 0f587c97b74dbc161769a82b63249948eb15e143
+git am ../uboot-patches/00*.patch
+make mt6768_defconfig
+make CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+
+# 2. Kernel
+git clone -b 6.18 https://github.com/mt6768-mainline/linux && cd linux
+git am ../kernel-patches/battery/*.patch ../kernel-patches/pmic-irq/*.patch
+# panfrost: cherry-pick 3d7c626716aa and 4da352cf8fb1, see kernel-patches/README.md
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs modules
+
+# 3. Pack U-Boot + kernel + dtb into one Android boot image
+python3 scripts/pack-uboot-payload.py <known-good-boot.img> u-boot.bin \
+        Image mt6769t-xiaomi-lancelot-tianma-ktd.dtb boot-new.img
+python3 avbtool.py add_hash_footer --image boot-new.img \
+        --partition_name recovery --partition_size 67108864 --algorithm NONE
+python3 scripts/check-uboot-in-img.py boot-new.img u-boot.bin   # always
+
+# 4. Flash to recovery and boot it once (self-recovering, see the traps below)
+fastboot flash recovery boot-new.img && fastboot reboot recovery
+```
+
+`<known-good-boot.img>` is the stock boot image already on your device — pull it
+with `dd if=/dev/block/by-name/boot` from a rooted Android, or take it from the
+LineageOS zip for `lancelot`. No prebuilt binaries are published here: the
+`avbtool.py` is Google's from AOSP `external/avb`, and the vendor firmware blobs
+(`nvt_tm_fw.bin`, `WIFI_RAM_CODE_soc1_0_1a_1.bin`, …) have to be extracted from
+your own ROM — [`docs/`](docs/) explains how.
 
 ---
 
-## Current state: no mainline support
+# The traps
+
+Every one of these cost real time or real data. They are listed first on purpose.
+
+### 1. lk gunzips the kernel slot
+
+Compare the first bytes of a boot image that works: `code0 = 0x00088b1f`, i.e.
+`1f 8b 08 00`, **gzip magic**. A raw ARM64 `Image` (`ARM\x64` at offset 56) makes
+lk's decompressor fault before a single instruction of yours executes, and the
+phone comes back with `androidboot.bootreason=lk_crash`.
+
+**Gzip the payload.** This also refutes an earlier conclusion in this repo — lk
+loads a mainline DTB perfectly well; the crash was never about the DTB.
+
+### 2. `ramdisk_size = 0` is rejected, and the AVB footer is mandatory
+
+Both produce the same silent `lk_crash`. Keep the template image's ramdisk, and
+always run `avbtool add_hash_footer` afterwards, with `--partition_name` matching
+the partition you actually flash.
+
+### 3. Put the kernel in the *ramdisk* slot
+
+U-Boot on this phone cannot open the SD slot (`Bad device specification mmc 1` —
+the `&mmc1` node in U-Boot's DTS has no pinctrl). But lk already loads the boot
+image's ramdisk into RAM before jumping to the "kernel". So put the real Image
+there and `booti` straight at it: **no storage driver needed at all.**
+
+Layout: `[0] Image`, `[0x2400000] dtb`, ramdisk slot at `0x47c80000` →
+`bootcmd: cp.b 0x4a080000 0x60000000 0x10000; booti 0x47c80000 - 0x60000000`.
+
+The `cp.b` is not optional: `booti` relocates the Image to `0x47e00000`, which
+swallows the dtb, and you get `ERROR: Did not find a cmdline Flattened Device
+Tree`. Copy the dtb out of the way first.
+
+### 4. Declaring 3 GiB without the firmware carveouts destroys data
+
+**This corrupted the SD card twice.** EXT4 reported `bad extent address block`,
+binaries read back as garbage (`SIGILL`, `Exec format error`) while the bytes on
+disk were fine, and the card needed `e2fsck` twice and a rebuild.
+
+Knowing the *total* RAM size is **not enough** to declare memory. You also need
+the list of holes that firmware occupies inside it. The mainline DTS reserves
+only **6** regions, all below `0x80000000`. lk reserves **18**, of which 7 are
+above `0x80000000` — including `mblock-16-ccci` at `0xae000000 + 0x10000000`,
+**256 MiB of memory shared with the modem**. That is what ate the filesystem.
+
+Downstream DTS is useless here: every downstream `reserved-memory` node is
+dynamic (`size` + `alloc-ranges`, no fixed `reg`). The fixed addresses exist only
+in lk's own FDT.
+
+The fix in this port: enable `CONFIG_SAVE_PREV_BL_FDT_ADDR=y`, read the FDT lk
+leaves at **`0x4bc80000`** (`x0` on entry), and copy both the real memory range
+and the real reserved-memory list into Linux's dtb. Nothing is transcribed by
+hand. The 18 regions lk reports:
+
+| Range | Node | Size |
+|---|---|---|
+| `4ce00000..4ce60000` | `mblock-4-atf-reserved` | 384 KiB |
+| `4d000000..4d010000` | `mblock-8-ram_console` | 64 KiB |
+| `4d010000..4d0f0000` | `mblock-9-pstore` | 896 KiB |
+| `4d0f0000..4d100000` | `mblock-10-minirdump` | 64 KiB |
+| `70000000..74200000` | `mblock-7-tee-reserved` | 66 MiB |
+| `77ff0000..78000000` | `mblock-13-SPM-reserved` | 64 KiB |
+| `78000000..79000000` | `mblock-17-md_smem_ncache` | 16 MiB |
+| `7c000000..7cc00000` | `mblock-18-ccci` | 12 MiB |
+| `7dcb0000..7ff00000` | `mblock-11-framebuffer` | 34.3 MiB |
+| `7ff00000..7ffc0000` | `mblock-6-SSPM-reserved` | 768 KiB |
+| `7ffc0000..80000000` | `mblock-3-log_store` | 256 KiB |
+| `9f900000..9ff00000` | `mblock-14-SCP-reserved` | 6 MiB |
+| `9ffef000..9ffff000` | `mblock-15-ccci_tag_mem` | 64 KiB |
+| `9ffff000..a0000000` | `mblock-1-dramc-rk0` | 4 KiB |
+| **`ae000000..be000000`** | **`mblock-16-ccci`** | **256 MiB — shared with the modem** |
+| `bfe00000..bfe40000` | `mblock-5-atf-log-reserved` | 256 KiB |
+| `bff80000..c0000000` | `mblock-12-atf-ramdump-memory` | 512 KiB |
+| `fffff000..100000000` | `mblock-2-dramc-rk1` | 4 KiB |
+
+Two further sub-traps inside that work:
+
+- **`fdt_fixup_memory()` is an empty stub** when `CONFIG_ARCH_FIXUP_FDT_MEMORY`
+  is off — `include/fdt_support.h` gives it an inline `return 0;`. It *succeeds
+  without doing anything*, so checking the return value cannot catch it. Write
+  the `reg` property yourself, then **read it back out of the blob** as proof.
+- **`no-map` can be silently rejected.** In
+  `drivers/of/of_reserved_mem.c`, a `no-map` region overlapping an
+  already-reserved one returns `-EBUSY` — meaning **all** protection for it is
+  lost, the worst possible outcome. The regions copied from lk therefore do not
+  set `no-map` (plain `memblock_reserve()` cannot fail that way) and are *also*
+  written into the FDT `/memreserve/` block as an independent second layer.
+
+Keep `bootargs` at `ro` while testing a new memory tier, so that a bad map cannot
+destroy the card. Promote to `rw` only after a tier passes: correct `MemTotal`,
+10 minutes under load, zero `EXT4-fs error`.
+
+### 5. `/dev/mmcblkN` numbering changes between boots
+
+Two MMC controllers probe asynchronously, so `boot` is sometimes `mmcblk0p33`
+and sometimes `mmcblk1p33`; the rootfs is `mmcblk1p2` or `mmcblk2p2`. A flash
+once went to the wrong device and the md5 "verified" because the read-back used
+the same wrong path.
+
+- Flash through **`/dev/disk/by-partlabel/…`**, never `/dev/mmcblkN`.
+- Verify md5 **before and after** the write, and read back with **`iflag=direct`**
+  so you are not just re-reading the page cache. This eMMC is past its rated
+  life; silent write corruption is real.
+- In `bootargs`, use `root=PARTUUID=…` rather than a device node. For an MBR
+  card you must first set a real disk signature (here `0x1ace1007`) — with the
+  default all-zero signature, util-linux reports no PARTUUID at all.
+
+### 6. A module tarball rooted at `lib/` destroys a Debian system
+
+Debian has `/lib -> usr/lib`. Untarring an archive whose paths start with `lib/`
+replaces that **symlink with a real directory**, and every binary on the system
+stops resolving its interpreter (`required file not found`). The machine is gone.
+
+Root module tarballs at `usr/lib/modules/<version>` and verify before extracting:
+
+```sh
+tar -tzf modules.tar.gz | grep -vcE '^usr/lib/'   # must print 0
+```
+
+### 7. Never pin the BCB to `boot-recovery` while testing
+
+Flashing an experimental U-Boot over `recovery` — where the only SSH-capable OS
+lived — *and* writing BCB `boot-recovery` lost both fallbacks in one action: the
+BCB does not self-clear, so every watchdog reset re-entered the broken payload.
+Recovery required `mtkclient` over BROM.
+
+The safe cycle never writes the BCB:
+
+```
+BCB empty  ->  default boot target is `boot` = LineageOS
+adb reboot bootloader
+fastboot flash recovery boot-uboot.img
+fastboot reboot recovery        # one-shot; lk obeys directly, BCB untouched
+# hang -> watchdog reset -> BCB still empty -> LineageOS is back in ~50 s
+adb shell cat /sys/fs/pstore/console-ramoops
+```
+
+That is [`scripts/uboot-cycle.sh`](scripts/uboot-cycle.sh). It self-recovers with
+no physical access.
+
+### 8. `fastboot boot` is broken on this device
+
+It crashes with **any** image, including the known-good LineageOS `boot.img`.
+Dozens of comparative experiments were run through it and every one of them was
+invalid. **Always run a positive control first.** The only valid test path is:
+flash to `recovery`, then `adb reboot recovery` / `fastboot reboot recovery`.
+
+### 9. Smaller ones, still expensive
+
+- **"The USB gadget came up" does not prove userspace is running.** The RNDIS/ECM
+  gadget lives in the kernel via configfs and answers ICMP with zero userspace
+  processes alive. Discriminators that do work: `Connection refused` on port 22,
+  an empty `/var/log/journal`, no file written to the rootfs since build.
+- **Enabling a CONFIG can wake up dead code.** Turning on
+  `CONFIG_SAVE_PREV_BL_FDT_ADDR` revived a long-dead `fdt_copy_resv_mem_node()`
+  call, which copied all 18 lk regions with no overlap check and let
+  `mblock-9-pstore` swallow `ramoops@4d05f000` — killing the only log channel at
+  exactly the moment it was needed. Delete dead code instead of leaving it there.
+- **`ft_board_setup()` returning nonzero bricks the boot.**
+  `image_setup_libfdt()` treats any nonzero as fatal. An `-EINVAL` on "no lk dtb"
+  meant that merely enabling `CONFIG_OF_BOARD_SETUP` stopped the phone booting.
+- **`System.map` proves nothing** about whether a function is *called*; it is
+  defined unconditionally. Disassemble the call site.
+- **`grep -q "CONFIG_X"` also matches `# CONFIG_X is not set`.** Anchor it:
+  `grep -q '^CONFIG_X=y'`.
+- **`scripts/config` uppercases symbol names** (`tr a-z A-Z`), so
+  `--module MT76x0U` silently becomes the nonexistent `MT76X0U` and
+  `olddefconfig` drops it. Use `-k` / `--keep-case`.
+- **Do not put `role-switch-default-mode = "host"` in the DTS.** The USB-C port
+  is the *only* control channel — ECM for SSH and ACM for the serial console.
+  Switching it to host kills both. Switch at runtime, with a self-restoring
+  timer.
+- **Do not read `bat_temp` as a temperature.** The mainline MT6358 driver returns
+  raw NTC millivolts.
+- **Check the build succeeded before flashing.** A binary from an already-broken
+  build was flashed once and a conclusion was nearly drawn from it.
+
+---
+
+# Layout
+
+```
+uboot-patches/    the U-Boot port, as a git-am-able patch series
+kernel-patches/   battery, PMIC IRQ and panfrost patches for mainline 6.18
+scripts/          the tooling every result in this repository was produced with
+docs/             detailed engineering write-ups (Vietnamese, *.vi.md)
+dts/              lancelot device trees as built here
+downstream/       configs from the working 4.14 vendor kernel (hardware inventory)
+reference/        DTS from the abandoned mtk-mainline MT6768 fork
+```
+
+### `scripts/`
+
+| Script | What it does |
+|---|---|
+| [`pack-uboot-boot.py`](scripts/pack-uboot-boot.py) | Swaps the kernel of a boot image known to boot, keeping every offset. Gzips the payload when the template's kernel is gzip, recomputes the header SHA1, keeps the ramdisk non-empty and the AVB footer. |
+| [`pack-uboot-payload.py`](scripts/pack-uboot-payload.py) | Puts the mainline `Image` + dtb in the *ramdisk* slot so U-Boot can `booti` them with no storage driver at all. |
+| [`check-uboot-in-img.py`](scripts/check-uboot-in-img.py) | Gunzips the kernel slot of a boot image and md5-compares it with the `u-boot.bin` on disk. Run it before every flash; a stale image once cost a whole debugging round. |
+| [`read-uboot-log.py`](scripts/read-uboot-log.py) | Reads the RAM console back — via `/sys/fs/pstore/console-ramoops` (works) or `/dev/mem` (does not: reserved memory is not in `iomem`, so `devmem_is_allowed()` returns `EFAULT`). |
+| [`uboot-cycle.sh`](scripts/uboot-cycle.sh) | The self-recovering test loop: build, pack, flash, one-shot boot, wait for the watchdog to return the phone to a known-good OS, print the log. Never writes the BCB. |
+| [`flash-over-ssh.sh`](scripts/flash-over-ssh.sh) | Flash `recovery` from the phone itself, no fastboot. Checks the AVB footer, writes through `by-partlabel`, and re-reads with `iflag=direct` to verify. |
+| [`reboot-to.sh`](scripts/reboot-to.sh) | Choose the next boot target by writing the BCB `command[]` field. |
+
+The shell scripts take the device password from `$PMOS_PASS` and refuse to run
+without it; nothing is hardcoded.
+
+`avbtool.py` is **not** included — it is Google's, from AOSP
+`external/avb/avbtool.py` (Apache-2.0). Fetch it from there.
+
+### `docs/`
+
+Long-form engineering write-ups, in Vietnamese. Each is the full record behind
+one line of the status table above.
+
+| File | Subject |
+|---|---|
+| [`RAM-3GB.vi.md`](docs/RAM-3GB.vi.md) | Going from 871 MB to the full 3 GiB, the two SD cards it cost, and the lk reserved-memory handover |
+| [`GPU-PANFROST.vi.md`](docs/GPU-PANFROST.vi.md) | The panfrost infinite page-fault loop, the backport, and what is still wrong |
+| [`PMIC-IRQ-STORM.vi.md`](docs/PMIC-IRQ-STORM.vi.md) | The MT6358 top-level IRQ offset bug, and why it is not the cause of the storm |
+| [`BATTERY-MAINLINE.vi.md`](docs/BATTERY-MAINLINE.vi.md) | Four AUXADC/power-supply bugs, and reading capacity from an OCV table |
+| [`WIFI-MAINLINE.vi.md`](docs/WIFI-MAINLINE.vi.md) | Why mainline cannot drive connsys, and the USB-dongle route |
+| [`WIFI-PORT-GEN4M.vi.md`](docs/WIFI-PORT-GEN4M.vi.md) | Forward-porting 454k lines of gen4m from 4.14 to 6.18 — builds clean, never run |
+
+# License and credits
+
+The U-Boot patches are **GPL-2.0+**, matching U-Boot, and are formatted as a
+series on top of
+[`mt6768-mainline/u-boot`](https://github.com/mt6768-mainline/u-boot) at
+`0f587c97b74dbc161769a82b63249948eb15e143` — that fork is where the MT6768 SoC
+support, the DTS and the MUSB glue come from. The `serial_memlog` buffer format
+is Linux's `persistent_ram_buffer`.
+
+The kernel patches are **GPL-2.0** and apply to
+[`mt6768-mainline/linux`](https://github.com/mt6768-mainline/linux) branch
+`6.18`, which is where the lancelot device trees live. The two panfrost commits
+are Adrian Larumbe's (Collabora), cherry-picked from upstream, not reproduced
+here.
+
+`reference/` files are GPL-2.0 OR MIT, copyright their original authors.
+`downstream/` configs derive from
+[`LineageOS/android_kernel_xiaomi_mt6768`](https://github.com/LineageOS/android_kernel_xiaomi_mt6768)
+(GPL-2.0). No Xiaomi source or firmware is redistributed here — only links and
+extraction instructions.
+
+Scripts and prose: MIT.
+
+# The research log
+
+What follows is the log, in the order it happened, including two conclusions
+that later turned out to be wrong and are marked as retracted. It is kept
+because the dead ends are most of the value.
+
+## Starting point: no mainline support
 
 Upstream `torvalds/linux` has device trees for these MediaTek SoCs:
 
@@ -317,39 +652,6 @@ touch — see the last chapter.
 
 ---
 
-## Layout
-
-```
-downstream/       configs from the working 4.14 vendor kernel (hardware inventory)
-reference/        DTS from the abandoned mtk-mainline MT6768 fork
-dts/              lancelot device trees as built here
-scripts/          the tooling every result in this file was produced with
-uboot-patches/    U-Boot sources and the full diff against mt6768-mainline/u-boot
-```
-
-### `scripts/`
-
-| Script | What it does |
-|---|---|
-| [`pack-uboot-boot.py`](scripts/pack-uboot-boot.py) | Swaps the kernel of a boot image known to boot, keeping every offset. Gzips the payload when the template's kernel is gzip, recomputes the header SHA1, keeps the ramdisk non-empty and the AVB footer. |
-| [`pack-uboot-payload.py`](scripts/pack-uboot-payload.py) | Puts the mainline `Image` + dtb in the *ramdisk* slot so U-Boot can `booti` them with no storage driver at all. |
-| [`read-uboot-log.py`](scripts/read-uboot-log.py) | Reads the RAM console back — via `/sys/fs/pstore/console-ramoops` (works) or `/dev/mem` (does not: reserved memory is not in `iomem`, so `devmem_is_allowed()` returns `EFAULT`). |
-| [`uboot-cycle.sh`](scripts/uboot-cycle.sh) | The self-recovering test loop: flash, one-shot boot, wait for the watchdog to return the phone to a known-good OS, print the log. Never writes the BCB. |
-
-### `uboot-patches/`
-
-| File | What it is |
-|---|---|
-| [`uboot-lancelot-full.patch`](uboot-patches/uboot-lancelot-full.patch) | Everything this project changed on top of `mt6768-mainline/u-boot` (`0f587c97`): board support, `mt6768_defconfig`, the lancelot target, the DRAM and MMU fixes, the RAM console. |
-| [`serial_memlog.c`](uboot-patches/serial_memlog.c) | The `UCLASS_SERIAL` driver on its own, since it is reusable on any MediaTek phone with a ramoops zone. |
-| `uboot-memlog.patch`, `uboot-mt6768-lancelot.patch` | Earlier, narrower snapshots kept for history. |
-
-## License
-
-`reference/` files are GPL-2.0 OR MIT, copyright their original authors.
-`downstream/` configs derive from `LineageOS/android_kernel_xiaomi_mt6768` (GPL-2.0).
-Notes: MIT.
-
 ---
 
 ## U-Boot on lancelot: a console when there is no UART
@@ -358,7 +660,7 @@ The blocker on this phone is not the port itself — it builds — but that a U-
 which dies before video is up leaves **nothing** behind. There is no reachable
 UART without opening the case.
 
-`uboot-patches/serial_memlog.c` is a `UCLASS_SERIAL` driver that writes every
+`drivers/serial/serial_memlog.c` (patch 0001) is a `UCLASS_SERIAL` driver that writes every
 console byte into RAM, plus `DEBUG_UART` hooks so even pre-driver-model output is
 captured. `stdout-path` points at it.
 
@@ -569,7 +871,7 @@ them without touching the phone.
 cycle so a failed experiment costs about 50 seconds and no hands on the device.
 
 U-Boot got the same treatment via
-[`uboot-patches/serial_memlog.c`](uboot-patches/serial_memlog.c), a `UCLASS_SERIAL`
+`drivers/serial/serial_memlog.c` (patch 0001), a `UCLASS_SERIAL`
 driver that writes into that buffer.
 
 **Do not use the tail of the framebuffer reservation for this.** It looks free —

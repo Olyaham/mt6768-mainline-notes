@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Redmi 9 lancelot mainline port <lancelot@example.invalid>
+Date: Thu, 6 Aug 2026 09:08:05 +0700
+Subject: [PATCH] serial: add serial_memlog, a console into a fixed RAM address
+
+Phones generally have no UART that can be reached without opening the
+case, so a U-Boot that dies before video is up leaves nothing behind at
+all. Add a UCLASS_SERIAL driver that appends every console byte to a ring
+buffer at a fixed physical address, plus a DEBUG_UART hook for the stage
+before driver model is up.
+
+The buffer layout is Linux's persistent_ram_buffer (sig "DBGC", then
+start and size, then the text), so if the address is pointed at the
+ramoops console zone the log simply appears in
+/sys/fs/pstore/console-ramoops on the next boot of any kernel, with no
+tooling on either side.
+
+On the Xiaomi Redmi 9 that zone is at 0x4d05f000, found by scanning
+/dev/mem for the PERSISTENT_RAM_SIG signature. The tail of the
+framebuffer carveout looks free but is not usable as a mailbox: lk paints
+its boot logo across it and would erase the log on exactly the reset that
+follows a hang.
+
+Writes never wrap, so a log truncated by a hang mid-write still reads
+back from the beginning.
+---
+ drivers/serial/Kconfig         |  15 ++++
+ drivers/serial/Makefile        |   1 +
+ drivers/serial/serial_memlog.c | 141 +++++++++++++++++++++++++++++++++
+ 3 files changed, 157 insertions(+)
+ create mode 100644 drivers/serial/serial_memlog.c
+
+diff --git a/drivers/serial/Kconfig b/drivers/serial/Kconfig
+index 371d7aa5bba..de7cd6c2f18 100644
+--- a/drivers/serial/Kconfig
++++ b/drivers/serial/Kconfig
+@@ -1194,3 +1194,18 @@ config SYS_SDMR
+ 	default 0x0
+ 
+ endif
++
++config SERIAL_MEMLOG
++	bool "Console into a fixed RAM address"
++	depends on DM_SERIAL
++	help
++	  Append console output to a ring buffer at a fixed physical address
++	  instead of a UART. Meant for boards with no accessible serial port:
++	  the next OS to boot can read the buffer and recover the log of a
++	  U-Boot that hung before video came up.
++
++config DEBUG_UART_MEMLOG
++	bool "Route the debug UART into the RAM console too"
++	depends on SERIAL_MEMLOG && DEBUG_UART
++	help
++	  Send very early output (before driver model is up) to the same buffer.
+diff --git a/drivers/serial/Makefile b/drivers/serial/Makefile
+index 8eaae62b0fc..21e3990605a 100644
+--- a/drivers/serial/Makefile
++++ b/drivers/serial/Makefile
+@@ -63,3 +63,4 @@ obj-$(CONFIG_XTENSA_SEMIHOSTING_SERIAL) += serial_xtensa_semihosting.o
+ obj-$(CONFIG_S5P4418_PL011_SERIAL) += serial_s5p4418_pl011.o
+ 
+ obj-$(CONFIG_UART4_SERIAL) += serial_adi_uart4.o
++obj-$(CONFIG_SERIAL_MEMLOG) += serial_memlog.o
+diff --git a/drivers/serial/serial_memlog.c b/drivers/serial/serial_memlog.c
+new file mode 100644
+index 00000000000..ab27096da1a
+--- /dev/null
++++ b/drivers/serial/serial_memlog.c
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Console that writes into a fixed physical address instead of a UART.
++ *
++ * The Redmi 9 exposes no usable UART without opening the case, so a U-Boot that
++ * dies before video is up leaves no trace at all. This driver appends every
++ * console byte to a ring in RAM that nothing else touches, so the next OS to
++ * boot can read back what happened.
++ *
++ * The buffer is the console zone of the ramoops reservation:
++ *
++ *   mblock-9-pstore   0x4d010000  size 0xe0000
++ *   console zone      0x4d05f000   -- verified in situ: holds the DBGC
++ *                                     signature and the previous boot's text
++ *
++ * The tail of the framebuffer reservation looks free but is not: lk paints its
++ * boot logo across it, so it would erase the log on the reset that follows a
++ * hang, before Linux ever gets to read it.
++ *
++ * The format is Linux's persistent_ram_buffer, so the log comes back out of
++ * /sys/fs/pstore/console-ramoops on the next boot with no tooling at all.
++ */
++
++#include <errno.h>
++#include <linux/types.h>
++#include <dm.h>
++#include <serial.h>
++#include <asm/io.h>
++
++#define MEMLOG_BASE	0x4d05f000	/* ramoops console zone */
++#define MEMLOG_SIZE	0x00040000	/* 256 KiB */
++#define MEMLOG_MAGIC	0x43474244	/* "DBGC" -- Linux PERSISTENT_RAM_SIG */
++
++/*
++ * struct persistent_ram_buffer from Linux: sig, then start and size (atomic_t
++ * there, plain u32 on the wire), then the text. Appending without wrapping
++ * keeps a truncated log readable if U-Boot dies mid-write.
++ */
++struct memlog_hdr {
++	u32 magic;
++	u32 len;	/* persistent_ram calls this `start` */
++	u32 mirror;	/* persistent_ram calls this `size`; must track `len` */
++};
++
++#define MEMLOG_TEXT	(MEMLOG_BASE + 12)
++#define MEMLOG_TEXT_MAX	(MEMLOG_SIZE - 12)
++
++static void memlog_reset(void)
++{
++	struct memlog_hdr __iomem *h = (void *)(uintptr_t)MEMLOG_BASE;
++
++	writel(MEMLOG_MAGIC, &h->magic);
++	writel(0, &h->len);
++	writel(0, &h->mirror);
++}
++
++static void memlog_putc_raw(int ch)
++{
++	struct memlog_hdr __iomem *h = (void *)(uintptr_t)MEMLOG_BASE;
++	u32 len;
++
++	if (readl(&h->magic) != MEMLOG_MAGIC)
++		memlog_reset();
++
++	len = readl(&h->len);
++	if (len >= MEMLOG_TEXT_MAX)
++		return;			/* full: keep the beginning, drop the rest */
++
++	writeb(ch, (void *)(uintptr_t)(MEMLOG_TEXT + len));
++	writel(len + 1, &h->len);
++	writel(len + 1, &h->mirror);
++}
++
++#ifdef CONFIG_DEBUG_UART_MEMLOG
++
++#include <debug_uart.h>
++
++static inline void _debug_uart_init(void)
++{
++	memlog_reset();
++}
++
++static inline void _debug_uart_putc(int ch)
++{
++	memlog_putc_raw(ch);
++}
++
++DEBUG_UART_FUNCS
++
++#endif /* CONFIG_DEBUG_UART_MEMLOG */
++
++static int memlog_serial_putc(struct udevice *dev, const char ch)
++{
++	memlog_putc_raw(ch);
++	return 0;
++}
++
++static int memlog_serial_pending(struct udevice *dev, bool input)
++{
++	return 0;
++}
++
++static int memlog_serial_getc(struct udevice *dev)
++{
++	return -EAGAIN;
++}
++
++static int memlog_serial_setbrg(struct udevice *dev, int baudrate)
++{
++	return 0;
++}
++
++static int memlog_serial_probe(struct udevice *dev)
++{
++	/*
++	 * Do not reset here. When the debug UART is enabled it has already
++	 * logged the early boot, and probe happens much later.
++	 */
++	return 0;
++}
++
++static const struct dm_serial_ops memlog_serial_ops = {
++	.putc = memlog_serial_putc,
++	.pending = memlog_serial_pending,
++	.getc = memlog_serial_getc,
++	.setbrg = memlog_serial_setbrg,
++};
++
++static const struct udevice_id memlog_serial_ids[] = {
++	{ .compatible = "u-boot,serial-memlog" },
++	{ }
++};
++
++U_BOOT_DRIVER(serial_memlog) = {
++	.name = "serial_memlog",
++	.id = UCLASS_SERIAL,
++	.of_match = memlog_serial_ids,
++	.probe = memlog_serial_probe,
++	.ops = &memlog_serial_ops,
++	.flags = DM_FLAG_PRE_RELOC,
++};
