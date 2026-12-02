@@ -49,7 +49,7 @@ which documents postmarketOS on the **downstream 4.14** kernel.
 | GPU | **works, with caveats** | panfrost, binds via `mediatek,mt8186-mali`. Two 6.19 commits backported: `DATA_INVALID_FAULT` 621 → **0**, total faults −6.3×. Bursty failures remain under memory pressure |
 | Networking | **works** | SSH over USB ECM at `172.16.42.1`, serial console over USB ACM |
 | Battery | **partial** | capacity / voltage / technology / charge_full_design via IIO + an OCV table. `status` is always `Discharging` |
-| PMIC IRQ | **broken** | ~39 000 IRQ/s storm on IRQ 172 / EINT 144, 14–22 % CPU permanently. A real mainline bug was found and fixed — it is **not** the cause |
+| PMIC IRQ | **root cause found, workaround unproven** | EINT 144 polarity controls the storm: level-high ~28.6k IRQ/s, level-low measured 0. A level-low DT candidate booted with IRQ 172 = 0 but then reset repeatedly; cause unknown, candidate rolled back |
 | WiFi (built-in) | **does not work** | CONNAC gen1 connsys, unsupported by mainline. A full gen4m forward-port builds clean (5 `.ko`) but has **never been run** |
 | WiFi (workaround) | untested | USB dongle over OTG; drivers configured, no hardware test yet |
 | Charging | **not done** | no mainline SMB1351 driver exists |
@@ -345,8 +345,9 @@ flash to `recovery`, then `adb reboot recovery` / `fastboot reboot recovery`.
 ```
 uboot-patches/    the U-Boot port, as a git-am-able patch series
 kernel-patches/   battery, PMIC IRQ and panfrost patches for mainline 6.18
+tests/            out-of-tree diagnostic modules (PMIC EINT read-only / polarity)
 scripts/          the tooling every result in this repository was produced with
-docs/             detailed engineering write-ups (Vietnamese, *.vi.md)
+docs/             detailed engineering write-ups (Vietnamese *.vi.md, English reports)
 dts/              lancelot device trees as built here
 downstream/       configs from the working 4.14 vendor kernel (hardware inventory)
 reference/        DTS from the abandoned mtk-mainline MT6768 fork
@@ -380,6 +381,8 @@ one line of the status table above.
 | [`RAM-3GB.vi.md`](docs/RAM-3GB.vi.md) | Going from 871 MB to the full 3 GiB, the two SD cards it cost, and the lk reserved-memory handover |
 | [`GPU-PANFROST.vi.md`](docs/GPU-PANFROST.vi.md) | The panfrost infinite page-fault loop, the backport, and what is still wrong |
 | [`PMIC-IRQ-STORM.vi.md`](docs/PMIC-IRQ-STORM.vi.md) | The MT6358 top-level IRQ offset bug, and why it is not the cause of the storm |
+| [`PMIC-EINT-POLARITY.md`](docs/PMIC-EINT-POLARITY.md) | The A/B/A polarity measurement, the level-low boot candidate, and why it is not a proven fix |
+| [`RESCUE-2026-12-02.md`](docs/RESCUE-2026-12-02.md) | Persistent BCB `boot-recovery`, the verified partition rollback, and the lessons |
 | [`BATTERY-MAINLINE.vi.md`](docs/BATTERY-MAINLINE.vi.md) | Four AUXADC/power-supply bugs, and reading capacity from an OCV table |
 | [`WIFI-MAINLINE.vi.md`](docs/WIFI-MAINLINE.vi.md) | Why mainline cannot drive connsys, and the USB-dongle route |
 | [`WIFI-PORT-GEN4M.vi.md`](docs/WIFI-PORT-GEN4M.vi.md) | Forward-porting 454k lines of gen4m from 4.14 to 6.18 — builds clean, never run |

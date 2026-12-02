@@ -1,0 +1,50 @@
+From: Olyaham <310310924+Olyaham@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: mediatek: mt6769t-xiaomi-common: use active-low PMIC IRQ
+
+EXPERIMENTAL, DO NOT APPLY WITHOUT READING THIS.
+
+On the Xiaomi Redmi 9 (lancelot, MT6768), the MT6358 PMIC IRQ line storms at
+roughly 28k-39k interrupts per second when EINT 144 is configured level-high.
+A reversible runtime A/B/A test with irq_set_irq_type() measured:
+
+  level-high: 28622 IRQ/s
+  level-low:  0 IRQ in 2 s
+  level-high: 28449 IRQ/s
+
+The PMIC itself is not asserting the line: TOP_INT_STATUS0,
+TOP_INT_RAW_STATUS0 and INT_STA all read zero, while the SoC EINT status bit
+re-asserts after every acknowledge. The trigger polarity is therefore the
+variable that controls the storm on this board.
+
+A boot image with only this DT change was flashed to the recovery partition and
+read back in full. It booted with IRQ 172 at zero, but the device then reset
+repeatedly. The reset trigger has not been established, and the BCB at the time
+was found to contain boot-recovery, which explains why every reset returned to
+the same kernel but not why the resets happened. The candidate was rolled back
+to the exact pre-experiment image.
+
+This patch is kept because it is the exact change that was measured, not because
+it is ready. It may be a board description fix or a workaround for a
+preloader/LK configuration difference in RG_INT_POLARITY (MT6358_TOP_INT_CON0,
+0x1a2, bit 0). Resolve that question and verify stability before submitting
+upstream.
+
+See docs/PMIC-EINT-POLARITY.md and docs/RESCUE-2026-12-02.md.
+---
+ arch/arm64/boot/dts/mediatek/mt6769t-xiaomi-common.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6769t-xiaomi-common.dtsi b/arch/arm64/boot/dts/mediatek/mt6769t-xiaomi-common.dtsi
+--- a/arch/arm64/boot/dts/mediatek/mt6769t-xiaomi-common.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6769t-xiaomi-common.dtsi
+@@ -65,7 +65,7 @@
+ };
+ 
+ &pmic {
+-	interrupts-extended = <&pio 144 IRQ_TYPE_LEVEL_HIGH>;
++	interrupts-extended = <&pio 144 IRQ_TYPE_LEVEL_LOW>;
+ };
+ 
+ &cci {
+-- 
+2.47.0

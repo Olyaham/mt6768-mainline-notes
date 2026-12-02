@@ -1,17 +1,20 @@
 # Bao ngat (IRQ storm) tren IRQ 172 / mt6358-irq — Xiaomi Redmi 9 "lancelot", mainline 6.18
 
-Trang thai: **CHUA SUA XONG — bao ngat van con tren may.**
+Trang thai: **DA XAC DINH NGUYEN NHAN O MUC RUNTIME — workaround level-low CHUA
+duoc chung minh an toan.**
 
 Tom tat trong 5 dong:
 1. Da tim va sua mot **loi that** cua mainline (`mt6358/core.h` thieu nhom XPP o bit 6,
    lam AUD/MISC lech 1 bit). Phan cung xac nhan (`TOP_INT_MASK_CON0 = 0x0040`).
 2. Nhung **loi do khong phai nguyen nhan** cua bao ngat tren may nay. Da chung minh bang
    do dac: PMIC hoan toan khong keo duong ngat (`TOP_INT_STATUS0/RAW/INT_STA` = 0).
-3. Nguyen nhan that nam o chan EINT 144 cua SoC bi giu o muc tich cuc.
-4. Gia thuyet dan dau: `RG_INT_POLARITY` (PMIC `0x1a2` bit0, dang = 0) dat sai cuc tinh
-   dau ra ngat cua PMIC.
-5. Con mot phep do quyet dinh chua chay (module `mt6358_eintpol.ko`, muc 6.2) —
-   phu thuoc agent chinh vi toi khong duoc dung toi may that.
+3. Nguyen nhan nam o cuc tinh chan EINT 144 cua SoC: level-high bao ngat lien tuc,
+   level-low dung han.
+4. Phep do quyet dinh da chay: level-high ~28.6k IRQ/s, level-low **0 IRQ trong 2 s**,
+   tra lai level-high ~28.4k IRQ/s. Khong ghi thanh ghi PMIC.
+5. Candidate level-low boot duoc voi IRQ 172 = 0, nhung may reset lap lai; nguyen nhan
+   reset chua ro. Candidate da duoc rollback. Xem `PMIC-EINT-POLARITY.md` va
+   `RESCUE-2026-12-02.md`.
 
 ---
 
@@ -429,3 +432,38 @@ Buoc tiep theo, theo thu tu:
    Doc them `EINT_STA` cua ca 7 port de xem con EINT nao khac cung ket
    (`mode=0` da in san).
 4. Rieng 2 patch o muc 5: van dung, van nen gui upstream, doc lap voi ket qua tren.
+
+---
+
+## 9. Update 2026-12-02 — the polarity experiment was run
+
+The decisive runtime test was performed with a reversible out-of-tree module
+(`irq_set_irq_type()` on IRQ 172, automatic restore after 5 s). PMIC registers
+were not written. Results:
+
+| Trigger | Window | IRQ 172 |
+|---|---|---|
+| `IRQ_TYPE_LEVEL_HIGH` | 1 s | 28 622 |
+| `IRQ_TYPE_LEVEL_LOW` | 2 s | **0** |
+| `IRQ_TYPE_LEVEL_HIGH` restored | 1 s | 28 449 |
+
+The read-only snapshot showed `EINT_POL` bit 16 cleared during level-low and set
+again after restoration. `EINT_SOFT` bit 16 remained 0.
+
+A DTB candidate with only the trigger cell changed (`0x04` -> `0x08`) was built,
+flashed to `recovery` only, and read back in full. It booted with IRQ 172 = 0,
+but the device then reset repeatedly. The resets are **not explained by the
+polarity change alone**: the BCB still contained `boot-recovery`, which is why
+every reset re-entered the same kernel. The trigger for the resets themselves
+remains unknown.
+
+The candidate was rolled back over BROM/DA; the whole 64 MiB recovery partition
+was read back and matched the exact pre-experiment image. Android `boot` was
+read before and after and remained byte-identical to stock MIUI. The BCB command
+was then cleared with owner approval, and MIUI was verified over ADB.
+
+Conclusion: EINT 144 polarity is the variable that controls the storm at
+runtime, but level-low is not yet a proven board fix. Do not flash it until the
+reset cause is understood. Details and evidence:
+[`PMIC-EINT-POLARITY.md`](PMIC-EINT-POLARITY.md),
+[`RESCUE-2026-12-02.md`](RESCUE-2026-12-02.md).

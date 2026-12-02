@@ -18,7 +18,7 @@ mail header, so `patch -p1` works too if `git am` complains.
 | Directory | What it is | Upstream-ready? |
 |---|---|---|
 | [`battery/`](battery/) | 4 genuine mainline bug fixes + 1 feature + 1 DTS node | 0001–0005 yes |
-| [`pmic-irq/`](pmic-irq/) | 1 genuine mainline bug fix + 1 hardening change | yes |
+| [`pmic-irq/`](pmic-irq/) | 1 genuine mainline bug fix + 1 hardening change + 1 experimental DT polarity change | 0001–0002 yes; 0003 no |
 | [`panfrost/`](panfrost/) | instructions for backporting two 6.19 commits | already upstream |
 
 ---
@@ -126,20 +126,37 @@ unclaimed sources instead of only acking them.
 `pmic-irq-storm.diff` is the same work as one combined diff against the working
 tree, including the `TOP_INT_MASK_CON0_SET` register definitions.
 
-### What is still broken
+### What is still open
 
-IRQ 172 (`mt-eint 144 mt6358-irq`) fires at roughly **39 000 /s** and
-`irq/172-mt6358-irq` burns 14–22 % CPU permanently. The PMIC has been exonerated
-by measurement: 32 back-to-back reads of `TOP_INT_STATUS0`, `TOP_INT_RAW_STATUS0`
-and `INT_STA` are all `0x0000` and never toggle a bit — the PMIC says it is not
-asserting the line at all, while the SoC EINT `STA` re-asserts immediately after
-every ack.
+IRQ 172 (`mt-eint 144 mt6358-irq`) fires at roughly **28 000–39 000 /s** when
+EINT 144 is level-high, and `irq/172-mt6358-irq` burns 14–22 % CPU permanently.
+The PMIC has been exonerated by measurement: 32 back-to-back reads of
+`TOP_INT_STATUS0`, `TOP_INT_RAW_STATUS0` and `INT_STA` are all `0x0000` and never
+toggle a bit — the PMIC says it is not asserting the line at all, while the SoC
+EINT `STA` re-asserts immediately after every ack.
 
-Leading suspect: `RG_INT_POLARITY` = `MT6358_TOP_INT_CON0` **`0x1a2` bit 0**,
-which reads `0`. No downstream driver ever writes it, so `0` is either the reset
-default or something preloader/lk sets — which would explain why downstream does
-not hit this and mainline does. The decisive experiment (a small module that
-flips that bit) is written but had not been run when this was documented.
+The runtime A/B/A test settled the polarity question: level-high ~28.6k IRQ/s,
+level-low **0 IRQ in 2 s**, level-high again ~28.4k IRQ/s. PMIC registers were
+not written. A level-low boot candidate removed the storm (IRQ 172 = 0) but the
+device then reset repeatedly; the reset trigger is still unexplained and the
+candidate was rolled back. `RG_INT_POLARITY` = `MT6358_TOP_INT_CON0`
+**`0x1a2` bit 0** still reads `0`; whether that is a reset default or set by
+preloader/lk has not been established.
+
+See [`docs/PMIC-EINT-POLARITY.md`](../docs/PMIC-EINT-POLARITY.md) and
+[`docs/RESCUE-2026-12-02.md`](../docs/RESCUE-2026-12-02.md).
+
+### 0003 — experimental DT polarity change
+
+`0003-arm64-dts-mediatek-mt6769t-xiaomi-common-pmic-irq-level-low.patch`
+switches the MT6358 interrupt input from level-high to level-low. It is the
+exact change that was measured: level-high storms at ~28.6k IRQ/s, level-low
+measured 0, and restoring level-high brought the storm back.
+
+**Do not apply it as a fix yet.** A boot candidate with this change removed the
+storm but the device reset repeatedly, and the reset trigger is unknown. The BCB
+at the time also pinned `boot-recovery`, which explains the repeated returns to
+the same kernel but not the resets. The candidate was rolled back.
 
 Upstream destination: `linux-mediatek@lists.infradead.org`, Lee Jones.
 
