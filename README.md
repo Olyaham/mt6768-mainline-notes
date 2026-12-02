@@ -50,10 +50,11 @@ which documents postmarketOS on the **downstream 4.14** kernel.
 | Networking | **works** | SSH over USB ECM at `172.16.42.1`, serial console over USB ACM |
 | Battery | **partial** | capacity / voltage / technology / charge_full_design via IIO + an OCV table. `status` is always `Discharging` |
 | PMIC IRQ | **root cause found, workaround unproven** | EINT 144 polarity controls the storm: level-high ~28.6k IRQ/s, level-low measured 0. A level-low DT candidate booted with IRQ 172 = 0 but then reset repeatedly; cause unknown, candidate rolled back |
-| WiFi (built-in) | **works, non-mainline** | gen4m forward-port (5 modules) plus stock firmware loaded from `/run`: scan, WPA2 association, DHCP, gateway ping and SSH verified. Not upstream and not persistent across reboot |
+| WiFi (built-in) | **works, non-mainline** | gen4m forward-port (5 modules built from the ported sources) plus stock firmware loaded from `/run`: scan, WPA2 association, DHCP, gateway ping and SSH verified. Not upstream and not persistent across reboot |
 | WiFi (workaround) | not needed | The USB-dongle route remains untested; the built-in path works at runtime |
 | Charging | **not done** | no mainline SMB1351 driver exists |
-| Bluetooth, camera, audio, modem | **not done** | BT shares the same connsys blocker |
+| Bluetooth | **untested** | CONNSYS/WMT initializes as part of the Wi-Fi bring-up (`btif.ko` and `wmt_drv.ko` load), but no BT stack, HCI transport or pairing test was run |
+| Camera, audio, modem | **not done** | no drivers / not attempted |
 
 ## Quick start
 
@@ -344,7 +345,8 @@ flash to `recovery`, then `adb reboot recovery` / `fastboot reboot recovery`.
 
 ```
 uboot-patches/    the U-Boot port, as a git-am-able patch series
-kernel-patches/   battery, PMIC IRQ and panfrost patches for mainline 6.18
+kernel-patches/   battery, PMIC IRQ and panfrost patches for mainline 6.18,
+                  plus the downstream gen4m Wi-Fi DMA patch
 tests/            out-of-tree diagnostic modules (PMIC EINT read-only / polarity)
 scripts/          the tooling every result in this repository was produced with
 docs/             detailed engineering write-ups (Vietnamese *.vi.md, English reports)
@@ -386,7 +388,7 @@ one line of the status table above.
 | [`BATTERY-MAINLINE.vi.md`](docs/BATTERY-MAINLINE.vi.md) | Four AUXADC/power-supply bugs, and reading capacity from an OCV table |
 | [`WIFI-MAINLINE.vi.md`](docs/WIFI-MAINLINE.vi.md) | Why mainline cannot drive connsys, and the USB-dongle route |
 | [`WIFI-PORT-GEN4M.vi.md`](docs/WIFI-PORT-GEN4M.vi.md) | Forward-porting 454k lines of gen4m from 4.14 to 6.18 — builds clean and runs on the phone |
-| [`WIFI-GEN4M-RUNTIME.md`](docs/WIFI-GEN4M-RUNTIME.md) | Hardware validation: five modules, stock firmware, scan/association/DHCP/ping/SSH, and the non-persistent limits |
+| [`WIFI-GEN4M-RUNTIME.md`](docs/WIFI-GEN4M-RUNTIME.md) | Hardware validation: five modules built from the ported sources, stock firmware, scan/association/DHCP/ping/SSH, and the non-persistent limits |
 
 # License and credits
 

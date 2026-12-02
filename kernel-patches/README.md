@@ -1,9 +1,13 @@
 # Kernel patches
 
-All of these apply to **`mt6768-mainline/linux`, branch `6.18`** — the tree that
+Most of these apply to **`mt6768-mainline/linux`, branch `6.18`** — the tree that
 already carries the `mt6769t-xiaomi-lancelot-*` device trees. They were developed
 on commit `c75a6bdd2` (*"fixup! pmdomain: mediatek: add support for mt6768"*),
 kernel release string `6.18.0-gc75a6bdd2a48-dirty`.
+
+The exception is [`wifi/`](wifi/): it patches the **downstream MediaTek gen4m
+source** used by the Wi-Fi forward-port, not the mainline tree. It is documented
+here because it is part of the same phone bring-up, but it is not upstreamable.
 
 ```sh
 git clone -b 6.18 https://github.com/mt6768-mainline/linux
@@ -19,6 +23,7 @@ mail header, so `patch -p1` works too if `git am` complains.
 |---|---|---|
 | [`battery/`](battery/) | 4 genuine mainline bug fixes + 1 feature + 1 DTS node | 0001–0005 yes |
 | [`pmic-irq/`](pmic-irq/) | 1 genuine mainline bug fix + 1 hardening change + 1 experimental DT polarity change | 0001–0002 yes; 0003 no |
+| [`wifi/`](wifi/) | downstream gen4m DMA/CMA fix for the Wi-Fi forward-port | no, downstream only |
 | [`panfrost/`](panfrost/) | instructions for backporting two 6.19 commits | already upstream |
 
 ---
@@ -159,6 +164,49 @@ at the time also pinned `boot-recovery`, which explains the repeated returns to
 the same kernel but not the resets. The candidate was rolled back.
 
 Upstream destination: `linux-mediatek@lists.infradead.org`, Lee Jones.
+
+---
+
+## `wifi/` — generic DMA for the downstream gen4m driver
+
+`0001-wifi-gen4m-use-generic-dma-when-reserved-memory-is-absent.patch`
+applies to the **downstream MediaTek gen4m source** used by the Wi-Fi
+forward-port, not to `mt6768-mainline/linux`. Apply it inside the gen4m
+directory:
+
+```sh
+cd drivers/misc/mediatek/connectivity/wlan/core/gen4m
+git apply -p1 /path/to/0001-wifi-gen4m-use-generic-dma-when-reserved-memory-is-absent.patch
+# or: patch -p1 < /path/to/0001-...patch
+```
+
+The driver normally preallocates its TX/RX rings from the
+`mediatek,wifi-reserve-memory` reserved-memory node. Mainline has no vendor
+reserved-memory driver for that node, so `of_reserved_mem_device_init()` fails
+and `axiDmaSetup()` aborts the probe. The patch:
+
+- sets `AXI_CFG_PREALLOC_MEMORY_BUFFER` to `0`, which is the configuration that
+  was actually loaded and validated on the phone. Each ring is then allocated
+  with `dma_alloc_coherent()` from the system CMA pool.
+- adds a fallback in `axiDmaSetup()`: if `of_reserved_mem_device_init()` fails,
+  call `of_dma_configure()` and continue instead of returning an error. This is
+  for builds that keep the prealloc path enabled; it was **not** the path used
+  by the validated module.
+
+The validated module is `wlan_drv_gen4m-dma.ko`, SHA-256
+`1027ba2d08fbdb3a9569faeba33e26e1ed38cf565f678f9dfb5a2ad2673f58dc`. It was
+built against kernel `6.18.66-00093-gda2d71f74943-dirty`; the vermagic must
+match exactly.
+
+The hash identifies the tested binary, not a reproducible build. The output
+depends on the source state, compiler, configuration and generated
+`Module.symvers`. Rebuild from the patched source and compare behaviour, not
+hashes. Build flags and the module layout are in
+[`docs/WIFI-PORT-GEN4M.vi.md`](../docs/WIFI-PORT-GEN4M.vi.md); the runtime
+evidence is in [`docs/WIFI-GEN4M-RUNTIME.md`](../docs/WIFI-GEN4M-RUNTIME.md).
+
+This is a downstream forward-port, not an upstream driver. Do not send it to
+`linux-mediatek` as-is.
 
 ---
 

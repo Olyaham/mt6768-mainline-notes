@@ -1,0 +1,67 @@
+From: Olyaham <310310924+Olyaham@users.noreply.github.com>
+Subject: [PATCH] wifi: gen4m: use generic DMA when the vendor reserved-memory pool is absent
+
+The downstream gen4m AXI HIF can take its TX/RX rings from the
+"mediatek,wifi-reserve-memory" reserved-memory node. On mainline there is
+no vendor reserved-memory driver for that node, so
+of_reserved_mem_device_init() fails and axiDmaSetup() aborts the probe.
+
+Disable the preallocated-buffer path (AXI_CFG_PREALLOC_MEMORY_BUFFER=0)
+so the driver allocates each ring with dma_alloc_coherent() from the
+system CMA pool. This is the configuration that was actually loaded on
+the Redmi 9 and validated end to end (the module named
+wlan_drv_gen4m-dma.ko, SHA-256
+1027ba2d08fbdb3a9569faeba33e26e1ed38cf565f678f9dfb5a2ad2673f58dc).
+
+Keep a fallback in axiDmaSetup() for builds that still enable the
+prealloc path: if of_reserved_mem_device_init() fails, configure the
+device with of_dma_configure() and continue instead of returning an
+error. That fallback was not the path used by the validated module; it
+is a defensive change so the vendor configuration degrades to the
+generic DMA path instead of failing the probe.
+
+This is a downstream forward-port, not an upstream driver. The change is
+not a candidate for linux-mediatek as-is.
+
+Signed-off-by: Olyaham <310310924+Olyaham@users.noreply.github.com>
+---
+diff --git a/os/linux/hif/axi/axi.c b/os/linux/hif/axi/axi.c
+index 3ba484b..3630e4e 100644
+--- a/os/linux/hif/axi/axi.c
++++ b/os/linux/hif/axi/axi.c
+@@ -381,9 +381,20 @@ static int axiDmaSetup(struct platform_device *pdev,
+ 		goto exit;
+ 	ret = of_reserved_mem_device_init(&pdev->dev);
+ 	if (ret) {
+-		DBGLOG(INIT, ERROR, "of_reserved_mem_device_init failed(%d).\n",
++		/* Mainline has no vendor reserved-mem driver for
++		 * "mediatek,wifi-reserve-memory", so the region has no
++		 * device_init op. Fall back to regular DMA configuration and
++		 * let dma_alloc_coherent use the system CMA pool.
++		 */
++		DBGLOG(INIT, WARN,
++			"of_reserved_mem_device_init failed(%d), fallback to of_dma_configure\n",
++			ret);
++		ret = of_dma_configure(&pdev->dev, pdev->dev.of_node, true);
++		if (ret) {
++			DBGLOG(INIT, ERROR, "of_dma_configure failed(%d)\n",
+ 				ret);
+-		goto exit;
++			goto exit;
++		}
+ 	}
+ #else
+ 	ret = of_dma_configure(&pdev->dev, pdev->dev.of_node, true);
+diff --git a/os/linux/hif/axi/include/hif.h b/os/linux/hif/axi/include/hif.h
+index 0a3680b..3f2301f 100644
+--- a/os/linux/hif/axi/include/hif.h
++++ b/os/linux/hif/axi/include/hif.h
+@@ -95,7 +95,7 @@ extern KAL_WAKE_LOCK_T *g_IntrWakeLock;
+  *                              C O N S T A N T S
+  *******************************************************************************
+  */
+-#define AXI_CFG_PREALLOC_MEMORY_BUFFER    1
++#define AXI_CFG_PREALLOC_MEMORY_BUFFER    0
+ 
+ #define AXI_TX_MAX_SIZE_PER_FRAME         (NIC_TX_MAX_SIZE_PER_FRAME +      \
+ 					   NIC_TX_DESC_AND_PADDING_LENGTH)

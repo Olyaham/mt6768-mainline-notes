@@ -74,6 +74,11 @@ export WIFI_ECO_VER    = 1
 | `wmt_chrdev_wifi.ko` | 68 KB | `wlan/adaptor/` | `/dev/wmtWifi` (nut bat/tat WiFi) |
 | `wlan_drv_gen4m.ko` | 7,4 MB | `wlan/core/gen4m/` | Driver WiFi that, dang ky cfg80211 |
 
+Tat ca `.ko` trong bang tren duoc build tu source da port, khong phai blob
+trich tu ROM. Chi firmware moi lay tu ROM. Ban chay tren may that dung
+`wlan_drv_gen4m-dma.ko` — cung source, `AXI_CFG_PREALLOC_MEMORY_BUFFER=0`;
+patch nam o `kernel-patches/wifi/`.
+
 Quan he phu thuoc do `modinfo` bao (khong phai suy doan):
 
 ```
@@ -367,6 +372,10 @@ Da dong goi: `WIFI_RAM_CODE_soc1_0_1a_1.bin`, `soc1_0_ram_wifi_1a_1_hdr.bin`,
 usr/lib/modules/6.18.0-gc75a6bdd2a48-dirty/extra/{wifiport_shim,btif,wmt_drv,wmt_chrdev_wifi,wlan_drv_gen4m}.ko
 usr/lib/firmware/{WIFI_RAM_CODE_soc1_0_1a_1.bin, soc1_0_*.bin, wifi.cfg, WMT_SOC.cfg}
 ```
+
+Goi nay chua `wlan_drv_gen4m.ko` (ban build thuong). Ban da xac minh runtime dung
+`wlan_drv_gen4m-dma.ko` (prealloc=0), khong phai module trong tarball nay. Xem
+`WIFI-GEN4M-RUNTIME.md` va patch DMA o `kernel-patches/wifi/`.
 
 ### Thu tu nap module (bat buoc theo dung thu tu nay)
 
