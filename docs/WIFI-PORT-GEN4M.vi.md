@@ -3,10 +3,15 @@
 May: Xiaomi Redmi 9 "lancelot" / MT6769T (Helio G80) / CONNAC gen1
 Server lam viec: `ctdagent`, thu muc `~/wifi-port/`
 
-## TRANG THAI: BUILD SACH. 5 file `.ko`, 0 loi compile, 0 symbol chua giai quyet.
+## TRANG THAI: BUILD SACH + DA CHAY TREN MAY THAT.
 
-Chua thu tren may that (theo dung rang buoc an toan: khong flash, khong dung
-den dien thoai). Phan con lai la kiem chung tren phan cung.
+5 file `.ko`, 0 loi compile, 0 symbol chua giai quyet. Da nap ca 5 module cung
+firmware trich tu ROM va xac minh runtime: scan, WPA2 association, DHCP, ping
+gateway va SSH qua `wlan0`. Chi tiet va hash module:
+[`WIFI-GEN4M-RUNTIME.md`](WIFI-GEN4M-RUNTIME.md).
+
+Day van la driver downstream, khong phai mainline, va khong song sot qua reboot
+(rootfs `ro`, moi thu nam trong `/run`).
 
 ---
 
@@ -14,7 +19,8 @@ den dien thoai). Phan con lai la kiem chung tren phan cung.
 
 454.100 dong driver downstream 4.14 chay duoc qua compiler cua 6.18 sau **13
 vong build**, bang cach sua **27 file nguon** + mot lop compat force-include +
-mot module shim ~150 dong. Duong di tu 188 loi -> 0.
+mot module shim ~150 dong. Duong di tu 188 loi -> 0. Sau do da chay tren may
+that: WiFi len, ket noi WPA2, DHCP, ping va SSH deu OK.
 
 ---
 

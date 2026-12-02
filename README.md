@@ -50,8 +50,8 @@ which documents postmarketOS on the **downstream 4.14** kernel.
 | Networking | **works** | SSH over USB ECM at `172.16.42.1`, serial console over USB ACM |
 | Battery | **partial** | capacity / voltage / technology / charge_full_design via IIO + an OCV table. `status` is always `Discharging` |
 | PMIC IRQ | **root cause found, workaround unproven** | EINT 144 polarity controls the storm: level-high ~28.6k IRQ/s, level-low measured 0. A level-low DT candidate booted with IRQ 172 = 0 but then reset repeatedly; cause unknown, candidate rolled back |
-| WiFi (built-in) | **does not work** | CONNAC gen1 connsys, unsupported by mainline. A full gen4m forward-port builds clean (5 `.ko`) but has **never been run** |
-| WiFi (workaround) | untested | USB dongle over OTG; drivers configured, no hardware test yet |
+| WiFi (built-in) | **works, non-mainline** | gen4m forward-port (5 modules) plus stock firmware loaded from `/run`: scan, WPA2 association, DHCP, gateway ping and SSH verified. Not upstream and not persistent across reboot |
+| WiFi (workaround) | not needed | The USB-dongle route remains untested; the built-in path works at runtime |
 | Charging | **not done** | no mainline SMB1351 driver exists |
 | Bluetooth, camera, audio, modem | **not done** | BT shares the same connsys blocker |
 
@@ -385,7 +385,8 @@ one line of the status table above.
 | [`RESCUE-2026-12-02.md`](docs/RESCUE-2026-12-02.md) | Persistent BCB `boot-recovery`, the verified partition rollback, and the lessons |
 | [`BATTERY-MAINLINE.vi.md`](docs/BATTERY-MAINLINE.vi.md) | Four AUXADC/power-supply bugs, and reading capacity from an OCV table |
 | [`WIFI-MAINLINE.vi.md`](docs/WIFI-MAINLINE.vi.md) | Why mainline cannot drive connsys, and the USB-dongle route |
-| [`WIFI-PORT-GEN4M.vi.md`](docs/WIFI-PORT-GEN4M.vi.md) | Forward-porting 454k lines of gen4m from 4.14 to 6.18 — builds clean, never run |
+| [`WIFI-PORT-GEN4M.vi.md`](docs/WIFI-PORT-GEN4M.vi.md) | Forward-porting 454k lines of gen4m from 4.14 to 6.18 — builds clean and runs on the phone |
+| [`WIFI-GEN4M-RUNTIME.md`](docs/WIFI-GEN4M-RUNTIME.md) | Hardware validation: five modules, stock firmware, scan/association/DHCP/ping/SSH, and the non-persistent limits |
 
 # License and credits
 
